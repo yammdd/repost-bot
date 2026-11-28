@@ -16,7 +16,7 @@ from health import HealthServer
 from http_utils import CooldownTracker, TTLCache, clean_url, is_safe_public_url
 from media import DownloadedMedia, _fit_within_budget
 from models import ExternalLink, MediaImage, PostData, PostStats
-from providers import extract_supported_links
+from providers import resolve_link
 from providers.threads import _parse_html_sync as parse_threads_html
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -43,29 +43,91 @@ def _sum_text_len(comps: list) -> int:
     return total
 
 
-class LinkExtractionTests(unittest.TestCase):
-    def test_multi_platform_routing_optout_spoiler_and_video_skip(self) -> None:
-        msg = (
-            "FB post: https://www.facebook.com/share/p/examplePost01/?fbclid=abc\n"
-            "FB reel (skip): https://www.facebook.com/reel/1234567890123456/\n"
-            "FB watch (skip): https://fb.watch/xyz123/\n"
-            "Opt-out (skip): <https://www.facebook.com/share/p/examplePost02/>\n"
-            "Spoiler X: ||https://x.com/example_user/status/1900000000000000001?s=20&t=abc||\n"
-            "Threads: https://www.threads.com/@example_user/post/AbCdEfGhIjK\n"
-            "Bluesky: https://bsky.app/profile/example.bsky.social/post/3abc123def456\n"
-            "Already fixed X (skip): https://fxtwitter.com/example_user/status/1900000000000000001\n"
-            "Duplicate FB (skip): https://www.facebook.com/share/p/examplePost01/?rdid=999\n"
-        )
-        links = extract_supported_links(msg, max_links=5)
+class LinkResolutionTests(unittest.TestCase):
+    def test_multi_platform_routing_wrappers_spoiler_and_video_skip(self) -> None:
+        cases = [
+            (
+                "https://www.facebook.com/share/p/examplePost01/?fbclid=abc",
+                False,
+                "facebook",
+                False,
+            ),
+            (
+                "<https://www.facebook.com/share/p/examplePost02/>",
+                False,
+                "facebook",
+                False,
+            ),
+            (
+                "||https://x.com/example_user/status/1900000000000000001?s=20&t=abc||",
+                False,
+                "twitter",
+                True,
+            ),
+            (
+                "https://www.threads.com/@example_user/post/AbCdEfGhIjK",
+                True,
+                "threads",
+                True,
+            ),
+            (
+                "https://www.facebook.com/watchshop/posts/pfbid0example123",
+                False,
+                "facebook",
+                False,
+            ),
+            (
+                "https://x.com/watch_news/status/1900000000000000002",
+                False,
+                "twitter",
+                False,
+            ),
+            (
+                "https://bsky.app/profile/example.bsky.social/post/3abc123def456",
+                False,
+                "bluesky",
+                False,
+            ),
+        ]
+        for raw, spoiler_flag, expected_provider, expected_spoiler in cases:
+            link, err = resolve_link(raw, spoiler=spoiler_flag)
+            self.assertIsNone(err, f"Unexpected error for {raw}: {err}")
+            assert link is not None
+            self.assertEqual(link.provider, expected_provider)
+            self.assertEqual(link.spoiler, expected_spoiler)
+
+        # Video URLs skipped when skip_video=True
+        for video_url in (
+            "https://www.facebook.com/reel/1234567890123456/",
+            "https://fb.watch/xyz123/",
+        ):
+            link, err = resolve_link(video_url, skip_video=True)
+            self.assertIsNone(link)
+            self.assertEqual(err, "video")
+
+        # Invalid & unsupported URLs
+        self.assertEqual(resolve_link("not-a-url"), (None, "invalid_url"))
+        self.assertEqual(resolve_link("check https://x.com/a/status/1"), (None, "invalid_url"))
         self.assertEqual(
-            [(l.provider, l.spoiler) for l in links],
-            [
-                ("facebook", False),
-                ("twitter", True),
-                ("threads", False),
-                ("bluesky", False),
-            ],
+            resolve_link("https://fxtwitter.com/example_user/status/1900000000000000001"),
+            (None, "unsupported"),
         )
+        self.assertEqual(resolve_link("https://example.com/post/1"), (None, "unsupported"))
+
+
+class SlashCommandSetupTests(unittest.TestCase):
+    def test_repost_command_registered_without_message_content_intent(self) -> None:
+        client = bot.RepostBot()
+        self.assertFalse(client.intents.message_content)
+        self.assertFalse(hasattr(client, "on_message"))
+
+        cmd = client.tree.get_command("repost")
+        self.assertIsNotNone(cmd)
+        assert cmd is not None
+        param_names = [p.name for p in cmd.parameters]
+        self.assertEqual(param_names, ["url", "spoiler"])
+        self.assertTrue(cmd.parameters[0].required)
+        self.assertFalse(cmd.parameters[1].required)
 
 
 class SecurityAndHttpUtilsTests(unittest.TestCase):
@@ -244,7 +306,7 @@ class HealthAndCopyHygieneTests(unittest.TestCase):
         asyncio.run(_run())
 
     def test_docs_and_ui_copy_hygiene(self) -> None:
-        """Enforce English-only docs/UI with no em/en-dashes or decorative emojis."""
+        """Enforce English-only docs/UI with no em/en-dashes, emojis, or exclamation UI strings."""
         checked_docs = [
             "README.md",
             "CONTRIBUTING.md",
@@ -260,10 +322,21 @@ class HealthAndCopyHygieneTests(unittest.TestCase):
             self.assertNotIn("\u2013", text, f"En-dash found in {rel}")
             self.assertIsNone(emoji_re.search(text), f"Decorative emoji found in {rel}")
 
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn(
+            "https://discord.com/oauth2/authorize?client_id=1576127448100110507",
+            readme,
+        )
+
         bot_src = (REPO_ROOT / "bot.py").read_text(encoding="utf-8")
         self.assertNotIn("\u2014", bot_src, "Em-dash found in bot.py")
         self.assertNotIn("\u2013", bot_src, "En-dash found in bot.py")
         self.assertIsNone(emoji_re.search(bot_src), "Decorative emoji found in bot.py")
+
+        for msg in list(bot._INVALID_LINK_MESSAGES.values()) + list(
+            bot._CRAWL_ERROR_MESSAGES.values()
+        ):
+            self.assertNotIn("!", msg, f"Exclamation mark in bot UI copy: {msg}")
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 repost-bot: Discord bot that renders public text and image posts from
-Facebook, X, Threads, and Bluesky using Discord Components V2.
+Facebook, X, Threads, and Bluesky via /repost using Discord Components V2.
 
 Video posts are excluded so the bot focuses strictly on text and image cards.
 """
@@ -14,23 +14,17 @@ import logging
 import os
 import re
 from dataclasses import replace
-from typing import Iterable
 
 import discord
 import httpx
-from discord import ui
+from discord import app_commands, ui
 from dotenv import load_dotenv
 
 from health import HealthServer
 from http_utils import CooldownTracker, TTLCache, clean_url, create_http_client
 from media import DownloadedMedia, download_post_media
 from models import CrawlError, PostData
-from providers import (
-    MatchedLink,
-    extract_supported_links,
-    fetch_post,
-    get_provider,
-)
+from providers import fetch_post, get_provider, resolve_link
 
 load_dotenv()
 
@@ -44,12 +38,6 @@ log = logging.getLogger("repost-bot")
 
 # Configuration
 SKIP_VIDEO_POSTS = os.getenv("SKIP_VIDEO_POSTS", "true").lower() in ("1", "true", "yes")
-SUPPRESS_ORIGINAL_EMBED = os.getenv("SUPPRESS_ORIGINAL_EMBED", "true").lower() in (
-    "1",
-    "true",
-    "yes",
-)
-MAX_LINKS_PER_MESSAGE = max(1, min(5, int(os.getenv("MAX_LINKS_PER_MESSAGE", "3"))))
 USER_COOLDOWN_SECONDS = max(0.0, float(os.getenv("USER_COOLDOWN_SECONDS", "3")))
 CACHE_TTL_SECONDS = max(0.0, float(os.getenv("CACHE_TTL_SECONDS", "300")))
 ALLOWED_CHANNEL_IDS: set[int] = {
@@ -57,6 +45,8 @@ ALLOWED_CHANNEL_IDS: set[int] = {
     for cid in os.getenv("ALLOWED_CHANNEL_IDS", "").split(",")
     if cid.strip().isdigit()
 }
+_RAW_DEV_GUILD_ID = os.getenv("DEV_GUILD_ID", "").strip()
+DEV_GUILD_ID = int(_RAW_DEV_GUILD_ID) if _RAW_DEV_GUILD_ID.isdigit() else 0
 _RAW_HEALTH_PORT = (os.getenv("HEALTH_PORT") or os.getenv("PORT") or "").strip()
 HEALTH_PORT = int(_RAW_HEALTH_PORT) if _RAW_HEALTH_PORT.isdigit() else 0
 
@@ -67,6 +57,21 @@ DELETE_CUSTOM_ID_PREFIX = "repost:delete:"
 
 _MENTION_SANITIZE_RE = re.compile(r"@(everyone|here)", re.IGNORECASE)
 _MD_LABEL_ESCAPE_RE = re.compile(r"([\[\]\\*_`~|])")
+
+_INVALID_LINK_MESSAGES: dict[str, str] = {
+    "invalid_url": "Provide a valid http:// or https:// post URL.",
+    "unsupported": "Unsupported URL. Supported platforms: Facebook, X, Threads, and Bluesky.",
+    "video": "Video posts are skipped. Provide a public text or image post URL.",
+}
+
+_CRAWL_ERROR_MESSAGES: dict[str, str] = {
+    "video": "Video posts are skipped. Provide a public text or image post URL.",
+    "login_required": "Could not fetch this post because it requires login or is not public.",
+    "not_found": "Could not find that post. Check that the link is public and still exists.",
+    "rate_limited": "The source platform rate-limited this request. Try again later.",
+    "ssrf_blocked": "That URL is not allowed.",
+    "too_large": "The source page exceeded the maximum download size.",
+}
 
 
 def _sanitize_text(text: str) -> str:
@@ -345,11 +350,26 @@ def _should_skip_post(post: PostData) -> bool:
     return False
 
 
+async def _send_error_after_defer(interaction: discord.Interaction, message: str) -> None:
+    """Remove the public thinking placeholder and notify the caller ephemerally."""
+    try:
+        await interaction.delete_original_response()
+    except discord.HTTPException:
+        pass
+    try:
+        await interaction.followup.send(
+            message,
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+    except discord.HTTPException as exc:
+        log.warning("Could not send error followup: %s", exc)
+
+
 class RepostBot(discord.Client):
     def __init__(self) -> None:
-        intents = discord.Intents.default()
-        intents.message_content = True
-        super().__init__(intents=intents)
+        super().__init__(intents=discord.Intents.default())
+        self.tree = app_commands.CommandTree(self)
         self._http_client: httpx.AsyncClient | None = None
         self._health_server: HealthServer | None = None
         self._fetch_semaphore = asyncio.Semaphore(4)
@@ -359,13 +379,54 @@ class RepostBot(discord.Client):
             else None
         )
         self._cooldown = CooldownTracker(cooldown_seconds=USER_COOLDOWN_SECONDS)
-        self._tasks: set[asyncio.Task[None]] = set()
+        self._tasks: set[asyncio.Task[object]] = set()
+        self._register_commands()
+
+    def _register_commands(self) -> None:
+        @self.tree.command(
+            name="repost",
+            description="Render a public Facebook, X, Threads, or Bluesky post in chat.",
+        )
+        @app_commands.describe(
+            url="Public post URL from Facebook, X, Threads, or Bluesky",
+            spoiler="Hide the rendered card and images behind a spoiler",
+        )
+        async def repost_command(
+            interaction: discord.Interaction,
+            url: str,
+            spoiler: bool = False,
+        ) -> None:
+            await self._handle_repost(interaction, url, spoiler=spoiler)
+
+        self.tree.on_error = self._on_tree_error
+
+    async def _on_tree_error(
+        self, interaction: discord.Interaction, error: app_commands.AppCommandError
+    ) -> None:
+        log.exception("Unhandled slash command error: %s", error)
+        msg = "Could not complete that command. Try again later."
+        try:
+            if interaction.response.is_done():
+                await _send_error_after_defer(interaction, msg)
+            else:
+                await interaction.response.send_message(msg, ephemeral=True)
+        except discord.HTTPException:
+            pass
 
     async def setup_hook(self) -> None:
         self._http_client = create_http_client()
         if HEALTH_PORT > 0:
             self._health_server = HealthServer(self, port=HEALTH_PORT)
             await self._health_server.start()
+
+        if DEV_GUILD_ID:
+            guild = discord.Object(id=DEV_GUILD_ID)
+            self.tree.copy_global_to(guild=guild)
+            synced = await self.tree.sync(guild=guild)
+            log.info("Synced %d slash command(s) to dev guild %d", len(synced), DEV_GUILD_ID)
+        else:
+            synced = await self.tree.sync()
+            log.info("Synced %d global slash command(s)", len(synced))
 
     async def close(self) -> None:
         for task in list(self._tasks):
@@ -383,12 +444,11 @@ class RepostBot(discord.Client):
     async def on_ready(self) -> None:
         assert self.user is not None
         log.info(
-            "Logged in as %s (ID: %s) | guilds=%d | skip_videos=%s | suppress_embed=%s",
+            "Logged in as %s (ID: %s) | guilds=%d | skip_videos=%s",
             self.user,
             self.user.id,
             len(self.guilds),
             SKIP_VIDEO_POSTS,
-            SUPPRESS_ORIGINAL_EMBED,
         )
 
     async def on_interaction(self, interaction: discord.Interaction) -> None:
@@ -407,7 +467,7 @@ class RepostBot(discord.Client):
         can_manage = bool(interaction.permissions and interaction.permissions.manage_messages)
         if not (is_owner or can_manage):
             await interaction.response.send_message(
-                "Only the message author or a moderator with Manage Messages can delete this post.",
+                "Only the user who ran /repost or a moderator with Manage Messages can delete this post.",
                 ephemeral=True,
             )
             return
@@ -421,99 +481,141 @@ class RepostBot(discord.Client):
             except discord.HTTPException as exc:
                 log.warning("Could not delete message: %s", exc)
 
-    async def on_message(self, message: discord.Message) -> None:
-        if message.author.bot or message.webhook_id is not None or not message.content:
-            return
+    def _is_channel_allowed(self, interaction: discord.Interaction) -> bool:
+        if not ALLOWED_CHANNEL_IDS:
+            return True
+        channel_id = interaction.channel_id
+        parent_id = getattr(interaction.channel, "parent_id", None)
+        return channel_id in ALLOWED_CHANNEL_IDS or parent_id in ALLOWED_CHANNEL_IDS
 
-        if ALLOWED_CHANNEL_IDS and message.channel.id not in ALLOWED_CHANNEL_IDS:
-            return
-
-        links = extract_supported_links(message.content, max_links=MAX_LINKS_PER_MESSAGE)
-        if not links:
-            return
-
-        if not self._cooldown.allow(message.author.id):
-            log.debug("Cooldown active for user %s", message.author.id)
-            return
-
-        task = asyncio.create_task(self._process_message_links(message, links))
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
-
-    async def _process_message_links(
-        self, message: discord.Message, links: Iterable[MatchedLink]
+    async def _handle_repost(
+        self,
+        interaction: discord.Interaction,
+        raw_url: str,
+        *,
+        spoiler: bool = False,
     ) -> None:
-        if self._http_client is None:
+        if not self._is_channel_allowed(interaction):
+            await interaction.response.send_message(
+                "This command is not enabled in this channel.",
+                ephemeral=True,
+            )
             return
 
-        sent_any = False
+        link, error_reason = resolve_link(
+            raw_url,
+            spoiler=spoiler,
+            skip_video=SKIP_VIDEO_POSTS,
+        )
+        if link is None:
+            await interaction.response.send_message(
+                _INVALID_LINK_MESSAGES.get(
+                    error_reason or "",
+                    "Provide a valid public post URL.",
+                ),
+                ephemeral=True,
+            )
+            return
 
-        async with message.channel.typing():
-            for link in links:
-                async with self._fetch_semaphore:
-                    try:
-                        post = await fetch_post(link, self._http_client, cache=self._cache)
-                    except CrawlError as exc:
-                        log.info("Skipped %s [%s]: %s", link.url, exc.reason, exc)
-                        continue
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception:
-                        log.exception("Unexpected error fetching %s", link.url)
-                        continue
+        if not self._cooldown.allow(interaction.user.id):
+            await interaction.response.send_message(
+                "Wait a few seconds before running /repost again.",
+                ephemeral=True,
+            )
+            return
 
-                if _should_skip_post(post):
-                    log.info(
-                        "Skipping %s (has_video=%s, images=%d)",
-                        link.url,
-                        post.has_video,
-                        len(post.images),
-                    )
-                    continue
+        if self._http_client is None:
+            await interaction.response.send_message(
+                "The bot is still starting up. Try again in a moment.",
+                ephemeral=True,
+            )
+            return
 
-                images_to_fetch = _select_images_for_post(post)
-                effective_total = post.total_media_count
-                if not post.images and images_to_fetch and post.shared_post:
-                    effective_total = post.shared_post.total_media_count
+        await interaction.response.defer()
 
-                dl_images, dl_avatar = await download_post_media(
-                    images_to_fetch,
-                    client=self._http_client,
-                    avatar_url=post.author_avatar,
-                )
+        current_task = asyncio.current_task()
+        if current_task is not None:
+            self._tasks.add(current_task)
 
-                render_post = (
-                    replace(post, total_media_count=effective_total)
-                    if effective_total != post.total_media_count
-                    else post
-                )
-
-                view, files = build_post_view(
-                    render_post,
-                    requester_id=message.author.id,
-                    downloaded_images=dl_images,
-                    downloaded_avatar=dl_avatar,
-                    spoiler=link.spoiler,
-                )
-
+        try:
+            async with self._fetch_semaphore:
                 try:
-                    await message.reply(
-                        view=view,
-                        files=files,
-                        mention_author=False,
-                        allowed_mentions=discord.AllowedMentions.none(),
+                    post = await fetch_post(link, self._http_client, cache=self._cache)
+                except CrawlError as exc:
+                    log.info("Failed /repost %s [%s]: %s", link.url, exc.reason, exc)
+                    await _send_error_after_defer(
+                        interaction,
+                        _CRAWL_ERROR_MESSAGES.get(
+                            exc.reason,
+                            "Could not fetch this post. Check that the link is public and try again.",
+                        ),
                     )
-                    sent_any = True
-                except discord.NotFound:
                     return
-                except discord.HTTPException as exc:
-                    log.error("Failed sending reply for %s: %s", link.url, exc)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    log.exception("Unexpected error fetching %s", link.url)
+                    await _send_error_after_defer(
+                        interaction,
+                        "Could not render this post due to an unexpected error.",
+                    )
+                    return
 
-        if sent_any and SUPPRESS_ORIGINAL_EMBED:
+            if _should_skip_post(post):
+                log.info(
+                    "Skipping /repost %s (has_video=%s, images=%d)",
+                    link.url,
+                    post.has_video,
+                    len(post.images),
+                )
+                reason_msg = (
+                    "Video posts are skipped. Provide a public text or image post URL."
+                    if SKIP_VIDEO_POSTS and post.has_video
+                    else "No text or image content could be extracted from that post."
+                )
+                await _send_error_after_defer(interaction, reason_msg)
+                return
+
+            images_to_fetch = _select_images_for_post(post)
+            effective_total = post.total_media_count
+            if not post.images and images_to_fetch and post.shared_post:
+                effective_total = post.shared_post.total_media_count
+
+            dl_images, dl_avatar = await download_post_media(
+                images_to_fetch,
+                client=self._http_client,
+                avatar_url=post.author_avatar,
+            )
+
+            render_post = (
+                replace(post, total_media_count=effective_total)
+                if effective_total != post.total_media_count
+                else post
+            )
+
+            view, files = build_post_view(
+                render_post,
+                requester_id=interaction.user.id,
+                downloaded_images=dl_images,
+                downloaded_avatar=dl_avatar,
+                spoiler=link.spoiler,
+            )
+
             try:
-                await message.edit(suppress=True)
-            except (discord.Forbidden, discord.NotFound, discord.HTTPException):
-                pass
+                await interaction.followup.send(
+                    view=view,
+                    files=files,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+            except discord.HTTPException as exc:
+                log.error("Failed sending /repost card for %s: %s", link.url, exc)
+                await _send_error_after_defer(
+                    interaction,
+                    "Discord rejected the rendered post. Try opening the original link directly.",
+                )
+        finally:
+            if current_task is not None:
+                self._tasks.discard(current_task)
 
 
 def main() -> None:

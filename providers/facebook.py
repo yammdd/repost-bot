@@ -38,7 +38,6 @@ MOBILE_FB_HOSTS = FB_HOSTS - {"www.facebook.com"}
 VIDEO_PATH_PATTERNS = (
     "/reel/",
     "/reels/",
-    "/watch",
     "/videos/",
     "/share/r/",
     "/share/v/",
@@ -69,9 +68,14 @@ def can_handle_facebook(url: str) -> bool:
 
 def is_facebook_video_url(url: str) -> bool:
     parsed = urlparse(url)
-    if parsed.netloc.lower() == "fb.watch":
+    host = parsed.netloc.lower()
+    if host == "fb.watch":
         return True
+    if host not in FB_HOSTS:
+        return False
     path = parsed.path.lower()
+    if path == "/watch" or path.startswith("/watch/"):
+        return True
     return any(p in path for p in VIDEO_PATH_PATTERNS)
 
 
