@@ -20,14 +20,14 @@ These standards keep `repost-bot` fast, predictable, secure, and easy to maintai
 - Start every module with `from __future__ import annotations`.
 - Type-annotate function signatures and non-trivial attributes using modern built-in generics (`list[str]`, `dict[str, Any]`, `str | None`).
 - Use `logging.getLogger(__name__)` with `%s` formatting rather than f-strings inside log calls.
-- Never swallow exceptions silently unless handling expected benign Discord race conditions (such as `discord.NotFound` when a source message was deleted mid-fetch).
+- Never swallow exceptions silently unless handling expected benign Discord race conditions (such as `discord.NotFound` when a message was deleted mid-action).
 
 ---
 
 ## 3. Async & Discord.py Rules
 
 - **Never block the event loop:** Offload BeautifulSoup HTML parsing, DNS lookups, and Pillow image compression/validation to worker threads via `asyncio.to_thread`.
-- **Track background tasks:** Store `asyncio.create_task` handles in a set with a done callback and cancel them cleanly in `close()`.
+- **Track active tasks:** Track in-flight command tasks in `self._tasks` and cancel them cleanly in `close()`.
 - **Prevent accidental pings:** Always pass `allowed_mentions=discord.AllowedMentions.none()` and sanitize `@everyone` / `@here` in scraped text.
 - **Authorize interactions at execution time:** Verify requester ID or `manage_messages` permission on every `Delete` button click before deleting a message.
 - **Respect Components V2 limits:** Keep total `TextDisplay` characters strictly under 4,000 (budgeted at 3,900), Link Button URLs under 512 chars, total components under 40, and total attachments at most 10 (under 8.5 MB combined).

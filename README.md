@@ -5,7 +5,13 @@
 <h1 align="center">repost-bot</h1>
 
 <p align="center">
-  <strong>Turn public Facebook, X, Threads, and Bluesky links into clean text and image post cards inside Discord using Components V2.</strong>
+  <strong>Turn public Facebook, X, Threads, and Bluesky links into clean text and image post cards inside Discord via <code>/repost</code> and Components V2.</strong>
+</p>
+
+<p align="center">
+  <a href="https://discord.com/oauth2/authorize?client_id=1576127448100110507">
+    <img src="https://img.shields.io/badge/Add_to_Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Add repost-bot to Discord" />
+  </a>
 </p>
 
 <p align="center">
@@ -19,7 +25,8 @@
 </p>
 
 <p align="center">
-  <a href="#highlights">Highlights</a> &bull;
+  <a href="#quick-start">Quick Start</a> &bull;
+  <a href="#commands">Commands</a> &bull;
   <a href="#supported-platforms">Platforms</a> &bull;
   <a href="#how-it-works">How It Works</a> &bull;
   <a href="#self-hosting">Self-Hosting</a> &bull;
@@ -27,8 +34,25 @@
 </p>
 
 <p align="center">
-  <img src="assets/preview-repost.png" alt="Preview of repost-bot Components V2 post cards in Discord" width="760" />
+  <img src="assets/preview-repost.png" alt="Preview of /repost Components V2 post cards in Discord" width="760" />
 </p>
+
+---
+
+## Quick Start
+
+1. **Invite the bot:** Click **[Add to Discord](https://discord.com/oauth2/authorize?client_id=1576127448100110507)** to install `repost-bot` on your server.
+2. **Repost on demand:** Run `/repost url:<link>` in any channel where the bot can post. The bot does not auto-scan normal chat messages and does not require `MESSAGE CONTENT INTENT`.
+3. **Optional spoiler mode:** Pass `spoiler:True` (or wrap the link in `||...||`) to hide the rendered card and gallery behind a spoiler.
+4. **Clean up anytime:** The user who ran `/repost` or any moderator with `Manage Messages` can remove the card with the **Delete** button.
+
+---
+
+## Commands
+
+| Command | Parameters | Description |
+| :--- | :--- | :--- |
+| `/repost` | `url` *(required)*, `spoiler` *(optional, default `False`)* | Fetch a public Facebook, X, Threads, or Bluesky text/image post and render it as a Discord Components V2 card |
 
 ---
 
@@ -37,8 +61,8 @@
 <table>
   <tr>
     <td width="50%" valign="top">
-      <strong>Text &amp; Image Post Focus</strong><br />
-      Extracts full captions, author and group headers, localized Discord timestamps, quoted reposts, external link titles, engagement metrics, and up to 10 images in a native <code>MediaGallery</code>. Video posts are skipped automatically when <code>SKIP_VIDEO_POSTS=true</code>.
+      <strong>Explicit On-Demand Rendering</strong><br />
+      Runs strictly through the <code>/repost</code> slash command rather than listening to general chat. Extracts full captions, author and group headers, localized Discord timestamps, quoted reposts, external link titles, engagement metrics, and up to 10 images in a native <code>MediaGallery</code> while skipping video posts when <code>SKIP_VIDEO_POSTS=true</code>.
     </td>
     <td width="50%" valign="top">
       <strong>Permanent Discord Media Uploads</strong><br />
@@ -51,8 +75,8 @@
       Built-in extractors for public Facebook posts, X, Threads, and Bluesky with zero browser automation or account cookies. Adding another platform takes one module under <code>providers/</code> and one registry entry.
     </td>
     <td width="50%" valign="top">
-      <strong>Hardened &amp; Quiet by Default</strong><br />
-      Hop-by-hop SSRF validation on redirects, 15 MB streaming caps, Pillow pixel guards, Markdown and mention neutralization, single-flight TTL caching, per-user cooldowns, <code>&lt;url&gt;</code> opt-out, <code>||spoiler||</code> preservation, and a persistent <strong>Delete</strong> button.
+      <strong>Hardened &amp; Privacy-First</strong><br />
+      Requires zero privileged intents (no <code>MESSAGE CONTENT INTENT</code>). Enforces hop-by-hop SSRF validation on redirects, 15 MB streaming caps, Pillow pixel guards, Markdown and mention neutralization, single-flight TTL caching, per-user cooldowns, optional spoilers, and a persistent <strong>Delete</strong> button.
     </td>
   </tr>
 </table>
@@ -74,10 +98,10 @@
 
 ```mermaid
 flowchart LR
-  A["Discord Message<br/>(Supported URL)"] --> B["Filter &amp; Route<br/>(opt-out, spoiler, skip video)"]
+  A["Slash Command<br/>(/repost url spoiler)"] --> B["Validate &amp; Route<br/>(channel, provider, cooldown)"]
   B --> C["Single-Flight TTL Cache<br/>+ SSRF-Safe Fetch"]
   C --> D["Platform Provider<br/>(FB / X / Threads / Bluesky)"]
-  D -->|"has_video = true"| E["Skip Silently"]
+  D -->|"has_video = true"| E["Ephemeral Notice"]
   D -->|"text / images"| F["Stream &amp; Fit Images<br/>(Worker Thread, &lt;= 8.5 MB)"]
   F --> G["Components V2 Card<br/>(Container + MediaGallery)"]
 ```
@@ -90,11 +114,10 @@ flowchart LR
 | :--- | :--- | :--- |
 | `DISCORD_TOKEN` | *(required)* | Bot token from the Discord Developer Portal |
 | `SKIP_VIDEO_POSTS` | `true` | Skip posts containing video attachments |
-| `SUPPRESS_ORIGINAL_EMBED` | `true` | Hide Discord's default preview on the source message |
-| `MAX_LINKS_PER_MESSAGE` | `3` | Maximum supported links processed per message (`1` to `5`) |
-| `USER_COOLDOWN_SECONDS` | `3` | Per-user cooldown between link messages (`0` to disable) |
+| `USER_COOLDOWN_SECONDS` | `3` | Per-user cooldown between `/repost` calls (`0` to disable) |
 | `CACHE_TTL_SECONDS` | `300` | In-memory post cache TTL in seconds (`0` to disable) |
 | `ALLOWED_CHANNEL_IDS` | *(empty)* | Optional comma-separated channel IDs; empty allows all channels |
+| `DEV_GUILD_ID` | *(empty)* | Optional server ID for instant slash command sync during development; empty syncs globally |
 | `HEALTH_PORT` | *(empty)* | Optional HTTP readiness port for `/healthz` (falls back to `PORT`) |
 | `LOG_LEVEL` | `INFO` | Logging verbosity (`INFO` or `DEBUG`) |
 
@@ -113,7 +136,7 @@ This repository includes `railway.toml`, a multi-stage `Dockerfile`, and a `GET 
 2. Open **Variables** and add:
    - `DISCORD_TOKEN`: your bot token from the Discord Developer Portal
    - `HEALTH_PORT`: `8080`
-3. Railway builds the Docker image automatically, verifies `/healthz`, and redeploys on every merge to `main`.
+3. Railway builds the Docker image automatically, verifies `/healthz`, syncs `/repost` globally on startup, and redeploys on every merge to `main`.
 
 </details>
 
@@ -139,10 +162,10 @@ curl http://127.0.0.1:8080/healthz
 
 1. Create an application at [Discord Developer Portal](https://discord.com/developers/applications).
 2. Under **General Information**, upload `assets/bot-avatar.png` (`1024x1024`, vector source in `assets/bot-avatar.svg`) and `assets/bot-banner.png` (`1360x480`, 17:6 ratio, vector source in `assets/bot-banner.svg`).
-3. Suggested bot description (298 / 400 characters):
-   > Renders public text and image posts from Facebook, X, Threads, and Bluesky directly in chat using Discord Components V2. Displays full captions, quotes, engagement metrics, and up to 10 images in a native gallery while skipping video posts. Wrap links in `<...>` to opt out or `||...||` for spoilers.
-4. Under **Bot**, enable **Privileged Gateway Intents > `MESSAGE CONTENT INTENT`**.
-5. Under **OAuth2 > URL Generator**, select scope `bot` and permissions `View Channels`, `Send Messages`, `Send Messages in Threads`, `Attach Files`, `Embed Links`, `Read Message History`, and `Manage Messages` *(optional, used to suppress default previews)*.
+3. Suggested bot description (297 / 400 characters):
+   > Render public text and image posts from Facebook, X, Threads, and Bluesky inside Discord using /repost and Components V2. Displays full captions, quotes, engagement metrics, and up to 10 images in a native gallery while skipping video posts. Includes optional spoiler wrapping and a Delete button.
+4. No privileged gateway intents are required (`MESSAGE CONTENT INTENT` can stay disabled).
+5. Under **Installation** or **OAuth2 > URL Generator**, enable scopes `bot` and `applications.commands` with permissions `View Channels`, `Send Messages`, `Send Messages in Threads`, `Attach Files`, and `Embed Links`.
 6. Install dependencies and run locally:
 
 ```bash

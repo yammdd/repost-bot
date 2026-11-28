@@ -167,14 +167,13 @@ def build_html() -> str:
     margin-left: 8px; padding-left: 12px; border-left: 1px solid #3F4147;
   }}
   .chat {{ padding: 18px 20px 24px 20px; display: flex; flex-direction: column; gap: 22px; }}
-  .msg-group {{ display: flex; flex-direction: column; gap: 6px; }}
+  .msg-group {{ display: flex; flex-direction: column; gap: 2px; }}
   .msg {{ display: flex; gap: 14px; align-items: flex-start; }}
   .avatar {{
     width: 40px; height: 40px; border-radius: 50%; flex-shrink: 0;
     display: flex; align-items: center; justify-content: center;
     font-weight: 700; font-size: 15px; color: #FFFFFF; overflow: hidden;
   }}
-  .avatar-user {{ background: #5865F2; }}
   .avatar-bot {{ background: #EEF2F7; }}
   .avatar-bot img {{ width: 40px; height: 40px; object-fit: cover; display: block; }}
   .msg-body {{ flex: 1; min-width: 0; }}
@@ -185,18 +184,25 @@ def build_html() -> str:
     padding: 1px 5px; border-radius: 3px; letter-spacing: 0.3px; line-height: 1.4;
   }}
   .ts {{ color: #949BA4; font-size: 12px; margin-left: 2px; }}
-  .user-link {{ color: #00A8FC; font-size: 14.5px; word-break: break-all; }}
-  .reply-context {{
+  .cmd-context {{
     display: flex; align-items: center; gap: 6px;
     margin-left: 18px; margin-bottom: 2px; font-size: 12.5px; color: #949BA4;
   }}
-  .reply-spine {{
+  .cmd-spine {{
     width: 28px; height: 12px; border-top: 2px solid #4E5058; border-left: 2px solid #4E5058;
     border-top-left-radius: 6px; margin-top: 6px; flex-shrink: 0;
   }}
-  .reply-mini-av {{ width: 15px; height: 15px; border-radius: 50%; background: #5865F2; flex-shrink: 0; }}
-  .reply-author {{ color: #B5BAC1; font-weight: 600; }}
-  .reply-snippet {{ color: #949BA4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 440px; }}
+  .cmd-mini-av {{
+    width: 16px; height: 16px; border-radius: 50%; background: #5865F2;
+    color: #FFFFFF; font-size: 9.5px; font-weight: 700;
+    display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  }}
+  .cmd-author {{ color: #B5BAC1; font-weight: 600; }}
+  .cmd-verb {{ color: #949BA4; }}
+  .cmd-pill {{
+    background: rgba(88, 101, 242, 0.24); color: #C9CDFB;
+    font-weight: 500; padding: 0 5px; border-radius: 3px;
+  }}
   .v2-container {{
     background: #2B2D31; border: 1px solid #383A40; border-radius: 8px;
     padding: 14px 16px; max-width: 560px;
@@ -245,136 +251,112 @@ def build_html() -> str:
   <div class="channel-bar">
     <span class="channel-hash">#</span>
     <span>links</span>
-    <span class="channel-topic">Discord Components V2 preview</span>
+    <span class="channel-topic">/repost Components V2 preview</span>
   </div>
 
   <div class="chat">
-    <!-- Synthetic Example 1: Public Facebook group post -->
+    <!-- Synthetic Example 1: /repost for a public Facebook group post -->
     <div class="msg-group">
+      <div class="cmd-context">
+        <div class="cmd-spine"></div>
+        <span class="cmd-mini-av">M</span>
+        <span class="cmd-author">maya</span>
+        <span class="cmd-verb">used</span>
+        <span class="cmd-pill">/repost</span>
+      </div>
       <div class="msg">
-        <div class="avatar avatar-user">M</div>
+        <div class="avatar avatar-bot"><img src="{bot_av}" alt="repost-bot" /></div>
         <div class="msg-body">
           <div class="msg-header">
-            <span class="username">maya</span>
+            <span class="username">repost-bot</span>
+            <span class="app-badge">APP</span>
             <span class="ts">Today at 9:42 AM</span>
           </div>
-          <div class="user-link">https://www.facebook.com/share/p/examplePost01/</div>
-        </div>
-      </div>
 
-      <div>
-        <div class="reply-context">
-          <div class="reply-spine"></div>
-          <span class="reply-mini-av"></span>
-          <span class="reply-author">maya</span>
-          <span class="reply-snippet">https://www.facebook.com/share/p/examplePost01/</span>
-        </div>
-        <div class="msg">
-          <div class="avatar avatar-bot"><img src="{bot_av}" alt="repost-bot" /></div>
-          <div class="msg-body">
-            <div class="msg-header">
-              <span class="username">repost-bot</span>
-              <span class="app-badge">APP</span>
-              <span class="ts">Today at 9:42 AM</span>
+          <div class="v2-container accent-fb">
+            <div class="v2-section">
+              <div class="v2-section-text">
+                <div class="v2-h3">
+                  <a href="#">Clara Lin</a><span class="v2-in"> in </span><a href="#">Urban Architecture Club</a>
+                </div>
+                <div class="v2-subtext">Facebook · November 28, 2026 9:40 AM</div>
+              </div>
+              <div class="v2-thumb" style="background:#3B5998;">CL</div>
             </div>
 
-            <div class="v2-container accent-fb">
-              <div class="v2-section">
-                <div class="v2-section-text">
-                  <div class="v2-h3">
-                    <a href="#">Clara Lin</a><span class="v2-in"> in </span><a href="#">Urban Architecture Club</a>
-                  </div>
-                  <div class="v2-subtext">Facebook · November 28, 2026 9:40 AM</div>
-                </div>
-                <div class="v2-thumb" style="background:#3B5998;">CL</div>
+            <div class="v2-text">Morning light through the timber atrium at the new riverside library. The cedar louvers diffuse glare completely without needing blinds.</div>
+
+            <div class="v2-gallery-1">
+              <img src="{img_atrium}" alt="Timber atrium illustration" />
+            </div>
+
+            <div class="v2-sep"></div>
+            <div class="v2-subtext" style="margin-top:0;">482 reactions · 29 comments · 14 shares</div>
+
+            <div class="v2-actions">
+              <div class="btn">
+                <span>View original</span>
+                <svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
               </div>
-
-              <div class="v2-text">Morning light through the timber atrium at the new riverside library. The cedar louvers diffuse glare completely without needing blinds.</div>
-
-              <div class="v2-gallery-1">
-                <img src="{img_atrium}" alt="Timber atrium illustration" />
-              </div>
-
-              <div class="v2-sep"></div>
-              <div class="v2-subtext" style="margin-top:0;">482 reactions · 29 comments · 14 shares</div>
-
-              <div class="v2-actions">
-                <div class="btn">
-                  <span>View original</span>
-                  <svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-                </div>
-                <div class="btn"><span>Delete</span></div>
-              </div>
+              <div class="btn"><span>Delete</span></div>
             </div>
           </div>
         </div>
       </div>
     </div>
 
-    <!-- Synthetic Example 2: X multi-image post with quoted repost -->
+    <!-- Synthetic Example 2: /repost for an X multi-image post with quoted repost -->
     <div class="msg-group">
+      <div class="cmd-context">
+        <div class="cmd-spine"></div>
+        <span class="cmd-mini-av" style="background:#3B7D5A;">D</span>
+        <span class="cmd-author">devon</span>
+        <span class="cmd-verb">used</span>
+        <span class="cmd-pill">/repost</span>
+      </div>
       <div class="msg">
-        <div class="avatar avatar-user">M</div>
+        <div class="avatar avatar-bot"><img src="{bot_av}" alt="repost-bot" /></div>
         <div class="msg-body">
           <div class="msg-header">
-            <span class="username">maya</span>
+            <span class="username">repost-bot</span>
+            <span class="app-badge">APP</span>
             <span class="ts">Today at 11:18 AM</span>
           </div>
-          <div class="user-link">https://x.com/fieldnotes_lab/status/1900000000000000001</div>
-        </div>
-      </div>
 
-      <div>
-        <div class="reply-context">
-          <div class="reply-spine"></div>
-          <span class="reply-mini-av"></span>
-          <span class="reply-author">maya</span>
-          <span class="reply-snippet">https://x.com/fieldnotes_lab/status/1900000000000000001</span>
-        </div>
-        <div class="msg">
-          <div class="avatar avatar-bot"><img src="{bot_av}" alt="repost-bot" /></div>
-          <div class="msg-body">
-            <div class="msg-header">
-              <span class="username">repost-bot</span>
-              <span class="app-badge">APP</span>
-              <span class="ts">Today at 11:18 AM</span>
+          <div class="v2-container accent-x">
+            <div class="v2-section">
+              <div class="v2-section-text">
+                <div class="v2-h3">
+                  <a href="#">Field Notes</a><span class="inline-code">@fieldnotes_lab</span>
+                </div>
+                <div class="v2-subtext">X · November 28, 2026 11:15 AM</div>
+              </div>
+              <div class="v2-thumb" style="background:#1A4E8A;">FN</div>
             </div>
 
-            <div class="v2-container accent-x">
-              <div class="v2-section">
-                <div class="v2-section-text">
-                  <div class="v2-h3">
-                    <a href="#">Field Notes</a><span class="inline-code">@fieldnotes_lab</span>
-                  </div>
-                  <div class="v2-subtext">X · November 28, 2026 11:15 AM</div>
-                </div>
-                <div class="v2-thumb" style="background:#1A4E8A;">FN</div>
+            <div class="v2-text">Three views from today's coastal observatory calibration run. Visibility cleared right after sunrise.</div>
+
+            <div class="v2-sep"></div>
+            <div>
+              <div class="v2-quote-header">Reposted from <strong>Coastal Station (@coastal_obs)</strong> · 2 hours ago</div>
+              <div class="v2-blockquote">Sensor array online. Optical clarity reached 98% across all three horizon sectors.</div>
+            </div>
+
+            <div class="v2-gallery-3">
+              <img class="span-2" src="{img_c1}" alt="Coastal observatory sunrise" />
+              <img src="{img_c2}" alt="Horizon calibration view" />
+              <img src="{img_c3}" alt="Ridge silhouette" />
+            </div>
+
+            <div class="v2-sep"></div>
+            <div class="v2-subtext" style="margin-top:0;">1.4K likes · 62 replies · 190 reposts · 31.5K views</div>
+
+            <div class="v2-actions">
+              <div class="btn">
+                <span>View original</span>
+                <svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
               </div>
-
-              <div class="v2-text">Three views from today's coastal observatory calibration run. Visibility cleared right after sunrise.</div>
-
-              <div class="v2-sep"></div>
-              <div>
-                <div class="v2-quote-header">Reposted from <strong>Coastal Station (@coastal_obs)</strong> · 2 hours ago</div>
-                <div class="v2-blockquote">Sensor array online. Optical clarity reached 98% across all three horizon sectors.</div>
-              </div>
-
-              <div class="v2-gallery-3">
-                <img class="span-2" src="{img_c1}" alt="Coastal observatory sunrise" />
-                <img src="{img_c2}" alt="Horizon calibration view" />
-                <img src="{img_c3}" alt="Ridge silhouette" />
-              </div>
-
-              <div class="v2-sep"></div>
-              <div class="v2-subtext" style="margin-top:0;">1.4K likes · 62 replies · 190 reposts · 31.5K views</div>
-
-              <div class="v2-actions">
-                <div class="btn">
-                  <span>View original</span>
-                  <svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-                </div>
-                <div class="btn"><span>Delete</span></div>
-              </div>
+              <div class="btn"><span>Delete</span></div>
             </div>
           </div>
         </div>

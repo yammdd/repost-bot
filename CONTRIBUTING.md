@@ -83,7 +83,7 @@ Verify `git status` never includes `.env`, `downloads/`, or temporary scratch fi
 
 | Path | Responsibility |
 | :--- | :--- |
-| `bot.py` | Discord client lifecycle, link dispatch, persistent Delete handler, Components V2 card builder |
+| `bot.py` | Discord client lifecycle, `/repost` slash command, persistent Delete handler, Components V2 card builder |
 | `cli.py` | Standalone CLI inspector for testing extraction and image downloads offline from Discord |
 | `health.py` | `GET /healthz` readiness server for Railway and Docker |
 | `http_utils.py` | Shared `httpx.AsyncClient` factory, hop-by-hop SSRF guard, URL cleaner, single-flight TTL cache, per-user cooldown |
