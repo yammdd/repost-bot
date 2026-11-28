@@ -74,6 +74,37 @@ def _best_candidate_image(obj: dict[str, Any]) -> MediaImage | None:
     )
 
 
+def _extract_threads_avatar(user: dict[str, Any]) -> str | None:
+    hd_info = user.get("hd_profile_pic_url_info")
+    if (
+        isinstance(hd_info, dict)
+        and isinstance(hd_info.get("url"), str)
+        and hd_info["url"].startswith("http")
+    ):
+        return hd_info["url"]
+
+    hd_versions = user.get("hd_profile_pic_versions")
+    if isinstance(hd_versions, list):
+        best_area = -1
+        best_url: str | None = None
+        for item in hd_versions:
+            if not isinstance(item, dict):
+                continue
+            u = item.get("url")
+            if not isinstance(u, str) or not u.startswith("http"):
+                continue
+            w = item.get("width") if isinstance(item.get("width"), int) else 0
+            h = item.get("height") if isinstance(item.get("height"), int) else 0
+            if w * h > best_area:
+                best_area = w * h
+                best_url = u
+        if best_url:
+            return best_url
+
+    av = user.get("profile_pic_url")
+    return av if isinstance(av, str) and av.startswith("http") else None
+
+
 def _parse_threads_post_node(
     post: dict[str, Any], source_url: str, depth: int = 0
 ) -> PostData:
@@ -81,7 +112,7 @@ def _parse_threads_post_node(
     username = user.get("username")
     full_name = user.get("full_name") or username
     author_url = f"https://www.threads.com/@{username}" if username else None
-    avatar = user.get("profile_pic_url")
+    avatar = _extract_threads_avatar(user)
 
     taken_at = post.get("taken_at")
     created_iso = (

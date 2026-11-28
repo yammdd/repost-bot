@@ -17,6 +17,7 @@ from http_utils import CooldownTracker, TTLCache, clean_url, is_safe_public_url
 from media import DownloadedMedia, _fit_within_budget
 from models import ExternalLink, MediaImage, PostData, PostStats
 from providers import resolve_link
+from providers.facebook import _avatar_size_hint, _find_higher_res_avatar
 from providers.threads import _parse_html_sync as parse_threads_html
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -260,6 +261,34 @@ class MediaAndViewTests(unittest.TestCase):
         self.assertNotIn("@here", serialized)
         self.assertIn("https://www.facebook.com/share/p/short/", serialized)
         self.assertNotIn(huge_url, serialized)
+
+    def test_facebook_avatar_upgrade_prefers_higher_res_same_file(self) -> None:
+        tiny = (
+            "https://scontent.example.fbcdn.net/v/t39.30808-1/12345678_n.jpg"
+            "?stp=cp0_dst-jpg_tt6&cstp=mx2048x2048&ctp=s40x40&oh=00_TINY&oe=1234"
+        )
+        hd = (
+            "https://scontent.example.fbcdn.net/v/t39.30808-1/12345678_n.jpg"
+            "?stp=dst-jpg_tt6&cstp=mx2048x2048&ctp=s200x200&oh=00_HD&oe=1234"
+        )
+        other_user = (
+            "https://scontent.example.fbcdn.net/v/t39.30808-1/99999999_n.jpg"
+            "?stp=dst-jpg_tt6&ctp=s720x720&oh=00_OTHER&oe=1234"
+        )
+        raw_html = (
+            f'{{"a":"{tiny.replace("/", "\\/")}",'
+            f'"b":"{hd.replace("/", "\\/").replace("&", "\\u0026")}",'
+            f'"c":"{other_user.replace("/", "\\/")}"}}'
+        )
+        self.assertEqual(_avatar_size_hint(tiny), 40)
+        self.assertEqual(_avatar_size_hint(hd), 200)
+        self.assertEqual(
+            _avatar_size_hint(
+                "https://scontent.example.fbcdn.net/v/t39.30808-1/12345678_n.jpg?stp=cp0_dst-jpg_p50x50_tt6&oh=1"
+            ),
+            50,
+        )
+        self.assertEqual(_find_higher_res_avatar(tiny, raw_html), hd)
 
     def test_threads_parser_never_returns_wrong_recommended_post(self) -> None:
         html = """

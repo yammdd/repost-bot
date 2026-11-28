@@ -535,6 +535,86 @@ def _parse_story_node(
     )
 
 
+_CTP_SIZE_RE = re.compile(r"^[ps](\d+)x(\d+)$", re.IGNORECASE)
+_STP_SIZE_RE = re.compile(r"(?:^|_)[ps](\d+)x(\d+)(?:_|$)", re.IGNORECASE)
+_PATH_SIZE_RE = re.compile(r"/[ps](\d+)x(\d+)/", re.IGNORECASE)
+_GROUP_USER_RE = re.compile(r"/groups/\d+/user/(\d+)", re.IGNORECASE)
+
+
+def _avatar_size_hint(url: str) -> int | None:
+    """Return the output pixel size encoded in a Facebook CDN URL, or None if uncapped."""
+    parsed = urlparse(url)
+    qs = parse_qs(parsed.query)
+    for ctp in qs.get("ctp", ()):
+        m = _CTP_SIZE_RE.match(ctp)
+        if m:
+            return min(int(m.group(1)), int(m.group(2)))
+    for stp in qs.get("stp", ()):
+        m = _STP_SIZE_RE.search(stp)
+        if m:
+            return min(int(m.group(1)), int(m.group(2)))
+    m = _PATH_SIZE_RE.search(parsed.path)
+    if m:
+        return min(int(m.group(1)), int(m.group(2)))
+    return None
+
+
+def _find_higher_res_avatar(current_url: str, raw_html: str) -> str:
+    """Find the highest-resolution signed fbcdn URL for the same avatar file in raw_html."""
+    filename = urlparse(current_url).path.rsplit("/", 1)[-1]
+    if len(filename) < 8 or "." not in filename or filename not in raw_html:
+        return current_url
+
+    cur_hint = _avatar_size_hint(current_url)
+    best_url = current_url
+    best_score = 10_000 if cur_hint is None else cur_hint
+
+    unescaped = raw_html.replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&")
+    pattern = re.compile(
+        r"https://scontent[^\"'\\<>\s]+/" + re.escape(filename) + r"[^\"'\\<>\s]*"
+    )
+    for m in pattern.finditer(unescaped):
+        candidate = m.group(0)
+        if "oh=" not in candidate:
+            continue
+        hint = _avatar_size_hint(candidate)
+        score = 10_000 if hint is None else hint
+        if score > best_score:
+            best_url = candidate
+            best_score = score
+
+    return best_url
+
+
+async def _upgrade_avatar_via_profile(
+    avatar_url: str, author_url: str, client: httpx.AsyncClient
+) -> str:
+    """Best-effort fetch of the author's public page to upgrade tiny (<120px) avatars."""
+    parsed = urlparse(author_url)
+    if parsed.netloc.lower() not in FB_HOSTS:
+        return avatar_url
+
+    target_url = author_url
+    if "/groups/" in parsed.path.lower():
+        m = _GROUP_USER_RE.search(parsed.path)
+        if not m:
+            return avatar_url
+        target_url = f"https://www.facebook.com/profile.php?id={m.group(1)}"
+
+    try:
+        status, final_url, profile_html = await asyncio.wait_for(
+            _fetch_html(target_url, client),
+            timeout=4.0,
+        )
+    except Exception:
+        return avatar_url
+
+    if status != 200 or "/login" in urlparse(final_url.lower()).path:
+        return avatar_url
+
+    return await asyncio.to_thread(_find_higher_res_avatar, avatar_url, profile_html)
+
+
 def _find_parent_post_url_in_photo_page(raw_html: str) -> str | None:
     patterns = (
         r'https:\\?/\\?/www\.facebook\.com\\?/[^"\\]+?\\?/posts\\?/pfbid[A-Za-z0-9]+',
@@ -604,6 +684,8 @@ def _parse_html_sync(
                 encoding="utf-8",
             )
         post = _parse_story_node(best_story, source_url=source_url, final_url=final_url)
+        if post.author_avatar:
+            post.author_avatar = _find_higher_res_avatar(post.author_avatar, raw_html)
         if any(p in final_url.lower() for p in VIDEO_PATH_PATTERNS):
             post.has_video = True
         if len(post.images) == 1:
@@ -665,6 +747,12 @@ async def crawl_facebook_post(
             "Could not extract post data (post may be private, deleted, or behind a login wall).",
             reason="parse_failed",
         )
+    if post.author_avatar and post.author_url:
+        size_hint = _avatar_size_hint(post.author_avatar)
+        if size_hint is not None and size_hint < 120:
+            post.author_avatar = await _upgrade_avatar_via_profile(
+                post.author_avatar, post.author_url, client
+            )
     return post
 
 
