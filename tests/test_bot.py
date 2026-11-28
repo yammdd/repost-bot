@@ -1,0 +1,217 @@
+"""Automated unit tests for repost-bot (offline, fast, stdlib unittest)."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import unittest
+
+from PIL import Image
+
+import bot
+from http_utils import CooldownTracker, TTLCache, clean_url, is_safe_public_url
+from media import DownloadedMedia, _fit_within_budget
+from models import ExternalLink, MediaImage, PostData, PostStats
+from providers import extract_supported_links
+from providers.threads import _parse_html_sync as parse_threads_html
+
+
+def _count_components(comps: list) -> int:
+    total = 0
+    for c in comps:
+        total += 1
+        if "components" in c:
+            total += _count_components(c["components"])
+        if "accessory" in c and isinstance(c["accessory"], dict):
+            total += 1
+    return total
+
+
+def _sum_text_len(comps: list) -> int:
+    total = 0
+    for c in comps:
+        if c.get("type") == 10 and isinstance(c.get("content"), str):
+            total += len(c["content"])
+        if "components" in c:
+            total += _sum_text_len(c["components"])
+    return total
+
+
+class LinkExtractionTests(unittest.TestCase):
+    def test_multi_platform_routing_optout_spoiler_and_video_skip(self) -> None:
+        msg = (
+            "FB post: https://www.facebook.com/share/p/1F2i9RyMgK/?fbclid=abc\n"
+            "FB reel (skip): https://www.facebook.com/reel/2101124460529680/\n"
+            "FB watch (skip): https://fb.watch/xyz123/\n"
+            "Opt-out (skip): <https://www.facebook.com/share/p/1Att7XF5pj/>\n"
+            "Spoiler X: ||https://x.com/X/status/20?s=20&t=abc||\n"
+            "Threads: https://www.threads.com/@zuck/post/DdC7huHldaH\n"
+            "Bluesky: https://bsky.app/profile/bsky.app/post/3n3axw5wqu22q\n"
+            "Already fixed X (skip): https://fxtwitter.com/X/status/20\n"
+            "Duplicate FB (skip): https://www.facebook.com/share/p/1F2i9RyMgK/?rdid=999\n"
+        )
+        links = extract_supported_links(msg, max_links=5)
+        self.assertEqual(
+            [(l.provider, l.spoiler) for l in links],
+            [
+                ("facebook", False),
+                ("twitter", True),
+                ("threads", False),
+                ("bluesky", False),
+            ],
+        )
+
+
+class SecurityAndHttpUtilsTests(unittest.TestCase):
+    def test_ssrf_url_guard(self) -> None:
+        self.assertTrue(is_safe_public_url("https://www.facebook.com/share/p/abc/"))
+        self.assertTrue(is_safe_public_url("https://8.8.8.8/image.png"))
+
+        unsafe = [
+            "http://127.0.0.1/admin",
+            "http://localhost:8080/secret",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.1/internal",
+            "http://192.168.1.1/router",
+            "http://[::1]/",
+            "http://metadata.google.internal/",
+            "http://intranet/file",
+            "file:///etc/passwd",
+            "ftp://example.com/a.jpg",
+        ]
+        for url in unsafe:
+            self.assertFalse(is_safe_public_url(url), f"Should reject unsafe URL: {url}")
+
+    def test_clean_url_strips_tracking_only(self) -> None:
+        cleaned = clean_url(
+            "https://www.facebook.com/photo/?fbid=123&set=a.456&fbclid=TRACK&utm_source=x#frag"
+        )
+        self.assertEqual(cleaned, "https://www.facebook.com/photo/?fbid=123&set=a.456")
+
+    def test_ttl_cache_single_flight_and_eviction(self) -> None:
+        async def _run() -> None:
+            cache: TTLCache[int] = TTLCache(max_items=2, ttl_seconds=60.0)
+            calls = 0
+
+            async def slow_fetch() -> int:
+                nonlocal calls
+                calls += 1
+                await asyncio.sleep(0.03)
+                return 42
+
+            r1, r2 = await asyncio.gather(
+                cache.get_or_fetch("k1", slow_fetch),
+                cache.get_or_fetch("k1", slow_fetch),
+            )
+            self.assertEqual((r1, r2, calls), (42, 42, 1))
+
+            cache.set("k2", 2)
+            cache.set("k3", 3)
+            self.assertIsNone(cache.get("k1"))  # Evicted oldest
+            self.assertEqual(cache.get("k3"), 3)
+
+        asyncio.run(_run())
+
+    def test_cooldown_tracker(self) -> None:
+        cd = CooldownTracker(cooldown_seconds=5.0, max_keys=2)
+        self.assertTrue(cd.allow(100))
+        self.assertFalse(cd.allow(100))
+        self.assertTrue(cd.allow(200))
+
+
+class MediaAndViewTests(unittest.TestCase):
+    def test_smart_compression_respects_budget_without_generation_loss(self) -> None:
+        items = []
+        for i in range(2):
+            im = Image.effect_noise((1200, 1200), 80).convert("RGB")
+            buf = io.BytesIO()
+            im.save(buf, format="PNG")
+            items.append(DownloadedMedia(filename=f"img_{i+1}.png", data=buf.getvalue()))
+
+        fitted = _fit_within_budget(items, budget_bytes=900_000)
+        self.assertEqual(len(fitted), 2)
+        self.assertLessEqual(sum(len(x.data) for x in fitted), 900_000)
+
+    def test_components_v2_payload_extreme_edge_cases(self) -> None:
+        im = Image.new("RGB", (200, 200), (24, 119, 242))
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG")
+        jpg = buf.getvalue()
+
+        huge_url = "https://www.facebook.com/user/posts/" + ("a" * 600)
+        post = PostData(
+            platform="facebook",
+            source_url="https://www.facebook.com/share/p/short/",
+            final_url=huge_url,
+            permalink_url=huge_url,
+            post_id="123",
+            author_name="Bad ] [Fake](https://evil.test)\n@everyone",
+            author_url="https://www.facebook.com/profile.php?id=123",
+            group_name="VOZ [Group]",
+            group_url="https://www.facebook.com/groups/voz.ver4/",
+            created_at_unix=1795834656,
+            text="Ping @here! " + ("Long multi-paragraph post body text. " * 350),
+            images=[MediaImage(url="https://example.com/1.jpg")] * 12,
+            total_media_count=12,
+            external_link=ExternalLink(
+                url="https://example.com/article?id=1(2)",
+                title="Title [inject](https://bad.test)",
+            ),
+            shared_post=PostData(
+                platform="facebook",
+                source_url="https://www.facebook.com/share/p/orig/",
+                final_url="https://www.facebook.com/share/p/orig/",
+                author_name="Original Author",
+                created_at_unix=1795800000,
+                text="Quoted post text. " * 200,
+            ),
+            stats=PostStats(reactions=1500, comments=42, shares=12),
+        )
+
+        dl_imgs = [DownloadedMedia(filename=f"img_{i}.jpg", data=jpg) for i in range(1, 10)]
+        dl_avatar = DownloadedMedia(filename="avatar.jpg", data=jpg)
+
+        view, files = bot.build_post_view(
+            post,
+            requester_id=999999999,
+            downloaded_images=dl_imgs,
+            downloaded_avatar=dl_avatar,
+            spoiler=True,
+        )
+
+        self.assertTrue(view.has_components_v2())
+        self.assertEqual(len(files), 10)
+
+        comps = view.to_components()
+        self.assertTrue(comps[0].get("spoiler"))
+        self.assertLessEqual(_count_components(comps), 40)
+        self.assertLessEqual(_sum_text_len(comps), 4000)
+
+        serialized = json.dumps(comps, ensure_ascii=False)
+        self.assertNotIn("@everyone", serialized)
+        self.assertNotIn("@here", serialized)
+        # Ensure link button fell back to short source_url (<= 512 chars)
+        self.assertIn("https://www.facebook.com/share/p/short/", serialized)
+        self.assertNotIn(huge_url, serialized)
+
+    def test_threads_parser_never_returns_wrong_recommended_post(self) -> None:
+        html = """
+        <html><head>
+          <meta property="og:title" content="Target (@target) on Threads" />
+          <meta property="og:description" content="Actual target post" />
+        </head><body>
+          <script type="application/json">
+            {"thread_items":[{"post":{"code":"WRONG123","caption":{"text":"Unrelated explore post"},"user":{"username":"stranger"}}}]}
+          </script>
+        </body></html>
+        """
+        post = parse_threads_html(html, "https://www.threads.com/@target/post/WANTED99", "WANTED99")
+        self.assertIsNotNone(post)
+        assert post is not None
+        self.assertEqual(post.extractor, "threads_opengraph_fallback")
+        self.assertEqual(post.text, "Actual target post")
+
+
+if __name__ == "__main__":
+    unittest.main()
