@@ -21,6 +21,7 @@ import httpx
 from discord import ui
 from dotenv import load_dotenv
 
+from health import HealthServer
 from http_utils import CooldownTracker, TTLCache, clean_url, create_http_client
 from media import DownloadedMedia, download_post_media
 from models import CrawlError, PostData
@@ -56,6 +57,8 @@ ALLOWED_CHANNEL_IDS: set[int] = {
     for cid in os.getenv("ALLOWED_CHANNEL_IDS", "").split(",")
     if cid.strip().isdigit()
 }
+_RAW_HEALTH_PORT = (os.getenv("HEALTH_PORT") or os.getenv("PORT") or "").strip()
+HEALTH_PORT = int(_RAW_HEALTH_PORT) if _RAW_HEALTH_PORT.isdigit() else 0
 
 # Discord Components V2 limits: 4,000 chars total across TextDisplays, 512 chars per Link Button URL
 MAX_TOTAL_TEXT_CHARS = 3900
@@ -348,6 +351,7 @@ class RepostBot(discord.Client):
         intents.message_content = True
         super().__init__(intents=intents)
         self._http_client: httpx.AsyncClient | None = None
+        self._health_server: HealthServer | None = None
         self._fetch_semaphore = asyncio.Semaphore(4)
         self._cache: TTLCache[PostData] | None = (
             TTLCache(max_items=128, ttl_seconds=CACHE_TTL_SECONDS)
@@ -359,12 +363,18 @@ class RepostBot(discord.Client):
 
     async def setup_hook(self) -> None:
         self._http_client = create_http_client()
+        if HEALTH_PORT > 0:
+            self._health_server = HealthServer(self, port=HEALTH_PORT)
+            await self._health_server.start()
 
     async def close(self) -> None:
         for task in list(self._tasks):
             task.cancel()
         if self._tasks:
             await asyncio.gather(*self._tasks, return_exceptions=True)
+        if self._health_server is not None:
+            await self._health_server.stop()
+            self._health_server = None
         if self._http_client is not None:
             await self._http_client.aclose()
             self._http_client = None
