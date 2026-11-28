@@ -275,11 +275,10 @@ class MediaAndViewTests(unittest.TestCase):
             "https://scontent.example.fbcdn.net/v/t39.30808-1/99999999_n.jpg"
             "?stp=dst-jpg_tt6&ctp=s720x720&oh=00_OTHER&oe=1234"
         )
-        raw_html = (
-            f'{{"a":"{tiny.replace("/", "\\/")}",'
-            f'"b":"{hd.replace("/", "\\/").replace("&", "\\u0026")}",'
-            f'"c":"{other_user.replace("/", "\\/")}"}}'
-        )
+        tiny_esc = tiny.replace("/", "\\/")
+        hd_esc = hd.replace("/", "\\/").replace("&", "\\u0026")
+        other_esc = other_user.replace("/", "\\/")
+        raw_html = f'{{"a":"{tiny_esc}","b":"{hd_esc}","c":"{other_esc}"}}'
         self.assertEqual(_avatar_size_hint(tiny), 40)
         self.assertEqual(_avatar_size_hint(hd), 200)
         self.assertEqual(
