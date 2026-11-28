@@ -1,20 +1,25 @@
-"""Automated unit tests for repost-bot (offline, fast, stdlib unittest)."""
+"""Automated offline unit tests for repost-bot (stdlib unittest)."""
 
 from __future__ import annotations
 
 import asyncio
 import io
 import json
+import re
 import unittest
+from pathlib import Path
 
 from PIL import Image
 
 import bot
+from health import HealthServer
 from http_utils import CooldownTracker, TTLCache, clean_url, is_safe_public_url
 from media import DownloadedMedia, _fit_within_budget
 from models import ExternalLink, MediaImage, PostData, PostStats
 from providers import extract_supported_links
 from providers.threads import _parse_html_sync as parse_threads_html
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _count_components(comps: list) -> int:
@@ -41,15 +46,15 @@ def _sum_text_len(comps: list) -> int:
 class LinkExtractionTests(unittest.TestCase):
     def test_multi_platform_routing_optout_spoiler_and_video_skip(self) -> None:
         msg = (
-            "FB post: https://www.facebook.com/share/p/1F2i9RyMgK/?fbclid=abc\n"
-            "FB reel (skip): https://www.facebook.com/reel/2101124460529680/\n"
+            "FB post: https://www.facebook.com/share/p/examplePost01/?fbclid=abc\n"
+            "FB reel (skip): https://www.facebook.com/reel/1234567890123456/\n"
             "FB watch (skip): https://fb.watch/xyz123/\n"
-            "Opt-out (skip): <https://www.facebook.com/share/p/1Att7XF5pj/>\n"
-            "Spoiler X: ||https://x.com/X/status/20?s=20&t=abc||\n"
-            "Threads: https://www.threads.com/@zuck/post/DdC7huHldaH\n"
-            "Bluesky: https://bsky.app/profile/bsky.app/post/3n3axw5wqu22q\n"
-            "Already fixed X (skip): https://fxtwitter.com/X/status/20\n"
-            "Duplicate FB (skip): https://www.facebook.com/share/p/1F2i9RyMgK/?rdid=999\n"
+            "Opt-out (skip): <https://www.facebook.com/share/p/examplePost02/>\n"
+            "Spoiler X: ||https://x.com/example_user/status/1900000000000000001?s=20&t=abc||\n"
+            "Threads: https://www.threads.com/@example_user/post/AbCdEfGhIjK\n"
+            "Bluesky: https://bsky.app/profile/example.bsky.social/post/3abc123def456\n"
+            "Already fixed X (skip): https://fxtwitter.com/example_user/status/1900000000000000001\n"
+            "Duplicate FB (skip): https://www.facebook.com/share/p/examplePost01/?rdid=999\n"
         )
         links = extract_supported_links(msg, max_links=5)
         self.assertEqual(
@@ -108,7 +113,7 @@ class SecurityAndHttpUtilsTests(unittest.TestCase):
 
             cache.set("k2", 2)
             cache.set("k3", 3)
-            self.assertIsNone(cache.get("k1"))  # Evicted oldest
+            self.assertIsNone(cache.get("k1"))
             self.assertEqual(cache.get("k3"), 3)
 
         asyncio.run(_run())
@@ -139,7 +144,7 @@ class MediaAndViewTests(unittest.TestCase):
         im.save(buf, format="JPEG")
         jpg = buf.getvalue()
 
-        huge_url = "https://www.facebook.com/user/posts/" + ("a" * 600)
+        huge_url = "https://www.facebook.com/example/posts/" + ("a" * 600)
         post = PostData(
             platform="facebook",
             source_url="https://www.facebook.com/share/p/short/",
@@ -148,8 +153,8 @@ class MediaAndViewTests(unittest.TestCase):
             post_id="123",
             author_name="Bad ] [Fake](https://evil.test)\n@everyone",
             author_url="https://www.facebook.com/profile.php?id=123",
-            group_name="VOZ [Group]",
-            group_url="https://www.facebook.com/groups/voz.ver4/",
+            group_name="Example [Group]",
+            group_url="https://www.facebook.com/groups/example.group/",
             created_at_unix=1795834656,
             text="Ping @here! " + ("Long multi-paragraph post body text. " * 350),
             images=[MediaImage(url="https://example.com/1.jpg")] * 12,
@@ -191,7 +196,6 @@ class MediaAndViewTests(unittest.TestCase):
         serialized = json.dumps(comps, ensure_ascii=False)
         self.assertNotIn("@everyone", serialized)
         self.assertNotIn("@here", serialized)
-        # Ensure link button fell back to short source_url (<= 512 chars)
         self.assertIn("https://www.facebook.com/share/p/short/", serialized)
         self.assertNotIn(huge_url, serialized)
 
@@ -211,6 +215,55 @@ class MediaAndViewTests(unittest.TestCase):
         assert post is not None
         self.assertEqual(post.extractor, "threads_opengraph_fallback")
         self.assertEqual(post.text, "Actual target post")
+
+
+class HealthAndCopyHygieneTests(unittest.TestCase):
+    def test_health_handler_reflects_readiness(self) -> None:
+        class _DummyBot:
+            def __init__(self, ready: bool) -> None:
+                self._ready = ready
+                self.guilds = [1, 2]
+                self.latency = 0.042
+                self._tasks = set()
+
+            def is_ready(self) -> bool:
+                return self._ready
+
+        async def _run() -> None:
+            starting = HealthServer(_DummyBot(ready=False))
+            r1 = await starting._handle_healthz(None)  # type: ignore[arg-type]
+            self.assertEqual(r1.status, 503)
+
+            ready = HealthServer(_DummyBot(ready=True))
+            r2 = await ready._handle_healthz(None)  # type: ignore[arg-type]
+            self.assertEqual(r2.status, 200)
+            body = json.loads(r2.text)
+            self.assertEqual(body["status"], "ok")
+            self.assertEqual(body["guilds"], 2)
+
+        asyncio.run(_run())
+
+    def test_docs_and_ui_copy_hygiene(self) -> None:
+        """Enforce English-only docs/UI with no em/en-dashes or decorative emojis."""
+        checked_docs = [
+            "README.md",
+            "CONTRIBUTING.md",
+            "CODING_STANDARDS.md",
+            "PRIVACY.md",
+            "TERMS.md",
+            "SECURITY.md",
+        ]
+        emoji_re = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]")
+        for rel in checked_docs:
+            text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            self.assertNotIn("\u2014", text, f"Em-dash found in {rel}")
+            self.assertNotIn("\u2013", text, f"En-dash found in {rel}")
+            self.assertIsNone(emoji_re.search(text), f"Decorative emoji found in {rel}")
+
+        bot_src = (REPO_ROOT / "bot.py").read_text(encoding="utf-8")
+        self.assertNotIn("\u2014", bot_src, "Em-dash found in bot.py")
+        self.assertNotIn("\u2013", bot_src, "En-dash found in bot.py")
+        self.assertIsNone(emoji_re.search(bot_src), "Decorative emoji found in bot.py")
 
 
 if __name__ == "__main__":
