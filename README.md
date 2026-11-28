@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/bot-avatar.png" alt="repost-bot procedural editorial anime mascot" width="144" height="144" />
+  <img src="assets/bot-avatar.png" alt="repost-bot procedural anime mascot" width="144" height="144" />
 </p>
 
 <h1 align="center">repost-bot</h1>
@@ -138,7 +138,7 @@ curl http://127.0.0.1:8080/healthz
 <summary><strong>Local Setup &amp; Discord Developer Portal</strong></summary>
 
 1. Create an application at [Discord Developer Portal](https://discord.com/developers/applications).
-2. Under **General Information**, upload `assets/bot-avatar.png` (`1024x1024`, source in `assets/bot-avatar.svg`) and `assets/bot-banner.png` (`1360x480`, 17:6 ratio, source in `assets/bot-banner.svg`).
+2. Under **General Information**, upload `assets/bot-avatar.png` (`1024x1024`, vector source in `assets/bot-avatar.svg`) and `assets/bot-banner.png` (`1360x480`, 17:6 ratio, vector source in `assets/bot-banner.svg`).
 3. Suggested bot description (298 / 400 characters):
    > Renders public text and image posts from Facebook, X, Threads, and Bluesky directly in chat using Discord Components V2. Displays full captions, quotes, engagement metrics, and up to 10 images in a native gallery while skipping video posts. Wrap links in `<...>` to opt out or `||...||` for spoilers.
 4. Under **Bot**, enable **Privileged Gateway Intents > `MESSAGE CONTENT INTENT`**.

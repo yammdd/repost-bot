@@ -90,7 +90,7 @@ Verify `git status` never includes `.env`, `downloads/`, or temporary scratch fi
 | `media.py` | Streaming image downloader, PIL pixel guard, and threaded Discord upload-budget compression |
 | `models.py` | Shared `PostData`, `MediaImage`, `ExternalLink`, `PostStats`, and `CrawlError` types |
 | `providers/` | Provider contract (`base.py`), registry (`__init__.py`), and platform extractors (`facebook.py`, `twitter.py`, `threads.py`, `bluesky.py`) |
-| `scripts/` | Procedural brand asset generators (`generate_avatar.py`, `generate_banner.py`) |
+| `scripts/` | Procedural asset generators (`generate_avatar.py`, `generate_banner.py`, `generate_preview.py`) |
 | `tests/` | Offline unit tests covering routing, SSRF, caching, compression, Components V2 limits, and copy hygiene |
 
 Read [CODING_STANDARDS.md](CODING_STANDARDS.md) before writing code and [SECURITY.md](SECURITY.md) when modifying HTTP, parsing, or permission paths.
