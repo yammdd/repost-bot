@@ -15,7 +15,6 @@ import {
   type MediaVideo,
   type PlatformProvider,
   type PostData,
-  type QualityMode,
 } from "../types.js";
 
 const THREADS_HOSTS = new Set([
@@ -62,7 +61,7 @@ function bestCandidateImage(obj: Record<string, unknown>): MediaImage | null {
   return best;
 }
 
-function bestCandidateVideo(obj: Record<string, unknown>, quality: QualityMode): MediaVideo | null {
+function bestCandidateVideo(obj: Record<string, unknown>): MediaVideo | null {
   const versions = Array.isArray(obj.video_versions) ? obj.video_versions : [];
   const valid = versions
     .filter((v): v is Record<string, unknown> => Boolean(v && typeof v === "object"))
@@ -76,15 +75,12 @@ function bestCandidateVideo(obj: Record<string, unknown>, quality: QualityMode):
   if (valid.length === 0) return null;
 
   const sorted = [...valid].sort((a, b) => (b.width ?? 0) * (b.height ?? 0) - (a.width ?? 0) * (a.height ?? 0));
-  const chosen =
-    quality === "compact"
-      ? sorted.find((v) => (v.height ?? 0) <= 720) ?? sorted[sorted.length - 1]
-      : sorted[0];
-  const fallback = sorted[sorted.length - 1];
+  const chosen = sorted[0];
+  const second = sorted.find((v) => v.url !== chosen.url);
   const thumb = bestCandidateImage(obj)?.url;
   return {
     url: chosen.url,
-    fallbackUrl: fallback.url !== chosen.url ? fallback.url : undefined,
+    fallbackUrl: second?.url,
     width: chosen.width,
     height: chosen.height,
     thumbnailUrl: thumb,
@@ -116,7 +112,6 @@ function extractAvatar(user: Record<string, unknown>): string | undefined {
 function parseThreadsNode(
   post: Record<string, unknown>,
   sourceUrl: string,
-  quality: QualityMode,
   depth = 0,
 ): PostData {
   const user = (post.user ?? {}) as Record<string, unknown>;
@@ -133,7 +128,7 @@ function parseThreadsNode(
     for (const raw of carousel) {
       if (!raw || typeof raw !== "object") continue;
       const item = raw as Record<string, unknown>;
-      const vid = bestCandidateVideo(item, quality);
+      const vid = bestCandidateVideo(item);
       if (vid) {
         videos.push(vid);
       } else {
@@ -142,7 +137,7 @@ function parseThreadsNode(
       }
     }
   } else {
-    const vid = bestCandidateVideo(post, quality);
+    const vid = bestCandidateVideo(post);
     if (vid) {
       videos.push(vid);
     } else {
@@ -181,7 +176,7 @@ function parseThreadsNode(
       | Record<string, unknown>
       | undefined;
     if (quoted && (quoted.caption || quoted.user)) {
-      sharedPost = parseThreadsNode(quoted, sourceUrl, quality, 1);
+      sharedPost = parseThreadsNode(quoted, sourceUrl, 1);
     }
   }
 
@@ -281,13 +276,12 @@ export function parseThreadsHtml(
   rawHtml: string,
   sourceUrl: string,
   targetCode: string | null,
-  quality: QualityMode = "best",
 ): PostData | null {
   if (targetCode) {
     const payloads = extractJsonScripts(rawHtml, [targetCode]);
     for (const p of payloads) {
       const matched = findPostByCode(p, targetCode);
-      if (matched) return parseThreadsNode(matched, sourceUrl, quality);
+      if (matched) return parseThreadsNode(matched, sourceUrl);
     }
   }
 
@@ -322,7 +316,7 @@ export function parseThreadsHtml(
   };
 }
 
-async function fetchThreads(url: string, ctx: { quality: QualityMode }): Promise<PostData> {
+async function fetchThreads(url: string): Promise<PostData> {
   const parsed = new URL(url);
   const code = POST_RE.exec(parsed.pathname)?.groups?.code ?? null;
   if (parsed.hostname.toLowerCase().includes("threads.net")) {
@@ -335,7 +329,7 @@ async function fetchThreads(url: string, ctx: { quality: QualityMode }): Promise
       maxBytes: 10_000_000,
     });
     if (resp.status === 200) {
-      const post = parseThreadsHtml(resp.text(), url, code, ctx.quality);
+      const post = parseThreadsHtml(resp.text(), url, code);
       if (post) return post;
     }
   } catch {
@@ -349,7 +343,7 @@ async function fetchThreads(url: string, ctx: { quality: QualityMode }): Promise
     timeoutMs: 8_000,
   });
   if (fbResp.status === 200) {
-    const post = parseThreadsHtml(fbResp.text(), url, null, ctx.quality);
+    const post = parseThreadsHtml(fbResp.text(), url, null);
     if (post) {
       post.extractor = "fixthreads_og_fallback";
       return post;

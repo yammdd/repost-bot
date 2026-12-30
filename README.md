@@ -22,9 +22,9 @@
 - **100% Free (\$0/month) Serverless Hosting:** Runs on the Cloudflare Workers Free Tier (`100,000 req/day`, `10 ms CPU/req`, `128 MB RAM`, no credit card required) with **zero runtime npm dependencies**.
 - **Works in Servers & DMs (User Install):** Configured with `integration_types: [0, 1]` and `contexts: [0, 1, 2]`. Slash commands work in servers, bot DMs, and group DMs.
 - **Optional BYOK AI Post Translation:** Pass `translate:True` (and optional `target_lang`) on `/repost` to translate post text only (including quoted posts and Community Notes) into **English** by default (13 languages supported). API keys are write-only, validated via a live smoke test, and encrypted in Cloudflare D1 with AES-256-GCM + HKDF-SHA256.
-- **Dual-Mode 1080p Video & HQ Image Delivery:**
-  - **Images & Clips `<= 18 MiB` total (`<= 15 MiB` single):** Uploaded raw (no recompression) as permanent Discord attachments inside a Components V2 `MediaGallery`.
-  - **Heavy 1080p Videos (`> 18 MiB`):** Streamed zero-copy through an **HMAC-SHA256 signed Worker proxy** (`/m/*`) with HTTP `Range` (`206 Partial Content`) forwarding, CDN host allowlisting, and an `HD Video` Link Button fallback.
+- **Dual-Mode Original/Best Video (up to 4K/1080p) & HQ Image Delivery:**
+  - **Images & Clips `<= 19.5 MiB` total (`<= 19 MiB` single):** Uploaded raw (no recompression) as permanent Discord attachments inside a Components V2 `MediaGallery`. On HTTP `413` (non-boosted servers), automatically switches to the signed `/m/*` proxy without downgrading resolution.
+  - **Heavy 4K/1080p Videos (`> 19 MiB` or timeout):** Always keeps the original highest-resolution stream and serves it zero-copy through an **HMAC-SHA256 signed Worker proxy** (`/m/*`) with HTTP `Range` (`206 Partial Content`) forwarding, CDN host allowlisting, and a `4K / 2K / HD / Original Video` Link Button.
 - **Rich Context & Safety:** Preserves captions, author avatars, Community Notes (X), quoted posts/crossposts, engagement metrics, automatic NSFW/sensitive spoiler wrapping, mention neutralization (`@everyone`/`@here`), hop-by-hop SSRF validation, and a persistent **Delete** button (requester or `Manage Messages`).
 
 ---
@@ -33,7 +33,7 @@
 
 | Command | Type | Description |
 | :--- | :--- | :--- |
-| `/repost` | Slash Command | `url` *(required)*, `spoiler` *(optional)*, `quality` (`best`/`compact`), `translate` *(optional)*, `target_lang` *(optional)* |
+| `/repost` | Slash Command | `url` *(required)*, `spoiler` *(optional)*, `translate` *(optional)*, `target_lang` *(optional)* |
 | `/supported` | Slash Command | Ephemeral summary of all 11 supported platforms and usage tips |
 | `/config` | Slash Command | Save your OpenAI-compatible AI API key, endpoint, and model privately (`scope`: Server or Personal) |
 | `/model` | Slash Command | Switch the active AI model without re-entering your API key (smoke-tested before saving) |

@@ -63,6 +63,46 @@ function unescapeIgJsonUrl(raw: string): string {
   return decodeHtmlEntities(raw.replace(/\\\//g, "/").replace(/\\u0026/g, "&"));
 }
 
+function pickBestInstagramVideo(node: Record<string, unknown>): MediaVideo | null {
+  const versions = Array.isArray(node.video_versions) ? node.video_versions : [];
+  const ranked = versions
+    .filter((v): v is Record<string, unknown> => Boolean(v && typeof v === "object"))
+    .filter((v) => typeof v.url === "string" && (v.url as string).startsWith("http"))
+    .map((v) => {
+      const width = typeof v.width === "number" ? v.width : 0;
+      const height = typeof v.height === "number" ? v.height : 0;
+      return { url: v.url as string, width, height, area: width * height };
+    })
+    .sort((a, b) => b.area - a.area);
+
+  const dims = (node.dimensions ?? {}) as Record<string, unknown>;
+  const thumb = typeof node.display_url === "string" ? node.display_url : undefined;
+  if (ranked.length > 0) {
+    const best = ranked[0];
+    const second = ranked.find((v) => v.url !== best.url);
+    return {
+      url: best.url,
+      fallbackUrl: second?.url ?? (typeof node.video_url === "string" && node.video_url !== best.url ? node.video_url : undefined),
+      width: best.width || (typeof dims.width === "number" ? dims.width : undefined),
+      height: best.height || (typeof dims.height === "number" ? dims.height : undefined),
+      thumbnailUrl: thumb,
+      mimeType: "video/mp4",
+      hasAudio: true,
+    };
+  }
+  if (typeof node.video_url === "string" && node.video_url.startsWith("http")) {
+    return {
+      url: node.video_url,
+      width: typeof dims.width === "number" ? dims.width : undefined,
+      height: typeof dims.height === "number" ? dims.height : undefined,
+      thumbnailUrl: thumb,
+      mimeType: "video/mp4",
+      hasAudio: true,
+    };
+  }
+  return null;
+}
+
 export function parseInstagramEmbedHtml(
   html: string,
   sourceUrl: string,
@@ -95,13 +135,11 @@ export function parseInstagramEmbedHtml(
       for (const edge of sidecarEdges) {
         const node = edge?.node as Record<string, unknown> | undefined;
         if (!node) continue;
-        if (node.is_video === true && typeof node.video_url === "string") {
-          videos.push({
-            url: node.video_url,
-            thumbnailUrl: typeof node.display_url === "string" ? node.display_url : undefined,
-            mimeType: "video/mp4",
-            hasAudio: true,
-          });
+        const vid = node.is_video === true || Array.isArray(node.video_versions)
+          ? pickBestInstagramVideo(node)
+          : null;
+        if (vid) {
+          videos.push(vid);
         } else if (typeof node.display_url === "string") {
           const dims = (node.dimensions ?? {}) as Record<string, unknown>;
           images.push({
@@ -111,16 +149,18 @@ export function parseInstagramEmbedHtml(
           });
         }
       }
-    } else if (m.is_video === true && typeof m.video_url === "string") {
-      const dims = (m.dimensions ?? {}) as Record<string, unknown>;
-      videos.push({
-        url: m.video_url,
-        width: typeof dims.width === "number" ? dims.width : undefined,
-        height: typeof dims.height === "number" ? dims.height : undefined,
-        thumbnailUrl: typeof m.display_url === "string" ? m.display_url : undefined,
-        mimeType: "video/mp4",
-        hasAudio: true,
-      });
+    } else if (m.is_video === true || Array.isArray(m.video_versions)) {
+      const vid = pickBestInstagramVideo(m);
+      if (vid) {
+        videos.push(vid);
+      } else if (typeof m.display_url === "string") {
+        const dims = (m.dimensions ?? {}) as Record<string, unknown>;
+        images.push({
+          url: m.display_url,
+          width: typeof dims.width === "number" ? dims.width : undefined,
+          height: typeof dims.height === "number" ? dims.height : undefined,
+        });
+      }
     } else if (typeof m.display_url === "string") {
       const dims = (m.dimensions ?? {}) as Record<string, unknown>;
       images.push({

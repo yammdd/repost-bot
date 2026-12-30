@@ -53,6 +53,8 @@ const SJS_MARKERS = [
   "photo_image",
   "browser_native_hd_url",
   "playable_url_quality_hd",
+  "progressive_urls",
+  "videoDeliveryResponseFragment",
   "attached_story",
   "RelayPrefetchedStreamCache",
   "short_form_video_context",
@@ -266,28 +268,66 @@ function extractBestImage(media: Record<string, unknown>): MediaImage | null {
   return best;
 }
 
+function extractProgressiveUrls(media: Record<string, unknown>): { hd?: string; sd?: string } {
+  const lists = [
+    getIn(media, "videoDeliveryResponseFragment", "videoDeliveryResponseResult", "progressive_urls"),
+    getIn(media, "videoDeliveryResponseResult", "progressive_urls"),
+    media.progressive_urls,
+  ];
+  let hd: string | undefined;
+  let sd: string | undefined;
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const rawItem of list) {
+      if (!rawItem || typeof rawItem !== "object") continue;
+      const item = rawItem as Record<string, unknown>;
+      const url =
+        (typeof item.progressive_url === "string" ? item.progressive_url : undefined) ??
+        (typeof item.url === "string" ? item.url : undefined);
+      if (!url || !url.startsWith("http")) continue;
+      const quality = String(getIn(item, "metadata", "quality") ?? item.quality ?? "").toUpperCase();
+      if (quality === "HD" && !hd) hd = url;
+      else if (quality === "SD" && !sd) sd = url;
+      else if (!hd && !sd) sd = url;
+    }
+  }
+  return { hd, sd };
+}
+
+function firstHttpString(...candidates: unknown[]): string | undefined {
+  for (const c of candidates) {
+    if (typeof c === "string" && c.startsWith("http")) return c;
+  }
+  return undefined;
+}
+
 function extractBestVideo(media: Record<string, unknown>): MediaVideo | null {
-  const hd =
-    (typeof media.browser_native_hd_url === "string" ? media.browser_native_hd_url : undefined) ??
-    (typeof media.playable_url_quality_hd === "string" ? media.playable_url_quality_hd : undefined) ??
-    (typeof getIn(media, "videoDeliveryLegacyFields", "browser_native_hd_url") === "string"
-      ? (getIn(media, "videoDeliveryLegacyFields", "browser_native_hd_url") as string)
-      : undefined);
-  const sd =
-    (typeof media.browser_native_sd_url === "string" ? media.browser_native_sd_url : undefined) ??
-    (typeof media.playable_url === "string" ? media.playable_url : undefined) ??
-    (typeof getIn(media, "videoDeliveryLegacyFields", "browser_native_sd_url") === "string"
-      ? (getIn(media, "videoDeliveryLegacyFields", "browser_native_sd_url") as string)
-      : undefined);
+  const prog = extractProgressiveUrls(media);
+  const hd = firstHttpString(
+    prog.hd,
+    media.browser_native_hd_url,
+    media.playable_url_quality_hd,
+    getIn(media, "videoDeliveryLegacyFields", "browser_native_hd_url"),
+    media.hd_src_no_ratelimit,
+    media.hd_src,
+  );
+  const sd = firstHttpString(
+    prog.sd,
+    media.browser_native_sd_url,
+    media.playable_url,
+    getIn(media, "videoDeliveryLegacyFields", "browser_native_sd_url"),
+    media.sd_src_no_ratelimit,
+    media.sd_src,
+  );
 
   const chosen = hd ?? sd;
-  if (!chosen || !chosen.startsWith("http")) return null;
+  if (!chosen) return null;
   const thumb = getIn(media, "preferred_thumbnail", "image", "uri");
   return {
     url: chosen,
     fallbackUrl: hd && sd && hd !== sd ? sd : undefined,
     width: typeof media.width === "number" ? media.width : undefined,
-    height: typeof media.height === "number" ? media.height : hd ? 1080 : undefined,
+    height: typeof media.height === "number" ? media.height : undefined,
     duration:
       typeof media.playable_duration_in_ms === "number"
         ? Math.round(media.playable_duration_in_ms / 1000)
@@ -298,14 +338,31 @@ function extractBestVideo(media: Record<string, unknown>): MediaVideo | null {
   };
 }
 
+function extractProgressiveFromRawHtml(rawHtml: string, quality: "HD" | "SD"): string | undefined {
+  const after = new RegExp(
+    `"progressive_url"\\s*:\\s*"(https:[^"]+)"[^}]{0,220}?"quality"\\s*:\\s*"${quality}"`,
+    "i",
+  ).exec(rawHtml);
+  if (after?.[1]) return after[1];
+  const before = new RegExp(
+    `"quality"\\s*:\\s*"${quality}"[^}]{0,120}(?:\\}\\s*,|,)[^}]{0,220}?"progressive_url"\\s*:\\s*"(https:[^"]+)"`,
+    "i",
+  ).exec(rawHtml);
+  return before?.[1];
+}
+
 function extractVideoUrlsFromRawHtml(rawHtml: string): { hd?: string; sd?: string } {
   const unescape = (s: string): string =>
     decodeHtmlEntities(s.replace(/\\\//g, "/").replace(/\\u0025/g, "%").replace(/\\u0026/g, "&"));
-  const hdMatch = /"(?:browser_native_hd_url|playable_url_quality_hd)"\s*:\s*"(https:[^"]+)"/.exec(rawHtml);
-  const sdMatch = /"(?:browser_native_sd_url|playable_url)"\s*:\s*"(https:[^"]+)"/.exec(rawHtml);
+
+  const hdMatch = /"(?:browser_native_hd_url|playable_url_quality_hd|hd_src_no_ratelimit|hd_src)"\s*:\s*"(https:[^"]+)"/.exec(rawHtml);
+  const sdMatch = /"(?:browser_native_sd_url|playable_url|sd_src_no_ratelimit|sd_src)"\s*:\s*"(https:[^"]+)"/.exec(rawHtml);
+
+  const rawHd = extractProgressiveFromRawHtml(rawHtml, "HD") ?? hdMatch?.[1];
+  const rawSd = extractProgressiveFromRawHtml(rawHtml, "SD") ?? sdMatch?.[1];
   return {
-    hd: hdMatch ? unescape(hdMatch[1]) : undefined,
-    sd: sdMatch ? unescape(sdMatch[1]) : undefined,
+    hd: rawHd ? unescape(rawHd) : undefined,
+    sd: rawSd ? unescape(rawSd) : undefined,
   };
 }
 
@@ -775,7 +832,6 @@ function parseReelNode(
     videos.push({
       url: (rawVideos.hd ?? rawVideos.sd) as string,
       fallbackUrl: rawVideos.hd && rawVideos.sd ? rawVideos.sd : undefined,
-      height: rawVideos.hd ? 1080 : undefined,
       mimeType: "video/mp4",
       hasAudio: true,
     });
@@ -875,7 +931,6 @@ export function parseFacebookHtml(
       post.videos.push({
         url: (rawVideos.hd ?? rawVideos.sd) as string,
         fallbackUrl: rawVideos.hd && rawVideos.sd ? rawVideos.sd : undefined,
-        height: rawVideos.hd ? 1080 : undefined,
         mimeType: "video/mp4",
         hasAudio: true,
       });

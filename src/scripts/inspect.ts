@@ -1,15 +1,14 @@
 /** Local CLI inspector for testing providers without deploying to Cloudflare or Discord. */
 
 import { fetchPost, resolveLink } from "../providers/index.js";
-import type { Env, QualityMode } from "../types.js";
+import type { Env } from "../types.js";
 
 const args = process.argv.slice(2);
 const asJson = args.includes("--json");
-const compact = args.includes("--compact");
 const urls = args.filter((a) => !a.startsWith("--"));
 
 if (urls.length === 0) {
-  console.error("Usage: npm run inspect -- <url> [<url>...] [--json] [--compact]");
+  console.error("Usage: npm run inspect -- <url> [<url>...] [--json]");
   process.exit(1);
 }
 
@@ -21,7 +20,6 @@ const env: Env = {
   IG_COOKIE: process.env.IG_COOKIE,
 };
 
-const quality: QualityMode = compact ? "compact" : "best";
 const results: unknown[] = [];
 let exitCode = 0;
 
@@ -38,7 +36,7 @@ for (const rawUrl of urls) {
   }
 
   try {
-    const post = await fetchPost(link, { env, quality, origin: "https://example.workers.dev" });
+    const post = await fetchPost(link, { env, origin: "https://example.workers.dev" });
     if (asJson) {
       results.push(post);
     } else {

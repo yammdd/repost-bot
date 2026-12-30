@@ -66,7 +66,7 @@ async function tryFetchViaCobalt(
       },
       body: JSON.stringify({
         url: videoUrl,
-        videoQuality: ctx.quality === "compact" ? "720" : "1080",
+        videoQuality: "max",
         youtubeVideoCodec: "h264",
       }),
       maxBytes: 256_000,
@@ -78,7 +78,6 @@ async function tryFetchViaCobalt(
     if (mediaUrl && isSafePublicUrl(mediaUrl) && (data.status === "tunnel" || data.status === "redirect")) {
       return {
         url: mediaUrl,
-        height: ctx.quality === "compact" ? 720 : 1080,
         mimeType: "video/mp4",
         hasAudio: true,
       };

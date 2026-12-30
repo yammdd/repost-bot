@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildPostPayload,
   countComponents,
@@ -7,8 +7,13 @@ import {
   sumTextDisplayChars,
 } from "../src/discord.js";
 import worker from "../src/index.js";
+import { preparePostMedia } from "../src/media.js";
 import { getProvider } from "../src/providers/index.js";
 import type { Env, PostData } from "../src/types.js";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 function bytesToHex(buf: ArrayBuffer): string {
   return Array.from(new Uint8Array(buf))
@@ -290,5 +295,70 @@ describe("Cloudflare Worker entrypoint", () => {
       "https://discord.com/api/v10/webhooks/111222333/tok/messages/msg1",
       { method: "DELETE" },
     );
+  });
+
+  it("preparePostMedia proxies original 4K/portrait 1080p videos on size overflow or timeout without downgrading to SD", async () => {
+    const env: Env = {
+      DISCORD_APP_ID: "111222333",
+      DISCORD_PUBLIC_KEY: "00".repeat(32),
+      PROXY_SIGNING_KEY: "test-signing-key",
+    };
+
+    // Case 1: 4K video exceeds attachment cap on HEAD -> proxy original 4K URL (never fallback SD)
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(null, {
+        status: 200,
+        headers: { "content-length": String(50 * 1024 * 1024), "content-type": "video/mp4" },
+      }),
+    );
+    const post4k: PostData = {
+      platform: "twitter",
+      sourceUrl: "https://x.com/a/status/1",
+      finalUrl: "https://x.com/a/status/1",
+      images: [],
+      videos: [
+        {
+          url: "https://video.twimg.com/vid/3840x2160/4k.mp4",
+          fallbackUrl: "https://video.twimg.com/vid/480x270/sd.mp4",
+          width: 3840,
+          height: 2160,
+        },
+      ],
+      stats: {},
+      extractor: "fxtwitter_api",
+    };
+    const res4k = await preparePostMedia(post4k, { env, origin: "https://bot.example.workers.dev" });
+    expect(res4k.files).toHaveLength(0);
+    expect(res4k.gallery[0].originalUrl).toBe("https://video.twimg.com/vid/3840x2160/4k.mp4");
+    expect(res4k.hdVideoLinks[0].label).toBe("4K Video (2160p)");
+
+    // Case 2: Portrait 1080x1920 video times out on download -> proxy original 1080p URL (never fallback SD)
+    const timeoutErr = new DOMException("The operation timed out.", "TimeoutError");
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(null, { status: 405 }))
+      .mockRejectedValueOnce(timeoutErr);
+    const postPortrait: PostData = {
+      platform: "twitter",
+      sourceUrl: "https://x.com/a/status/2",
+      finalUrl: "https://x.com/a/status/2",
+      images: [],
+      videos: [
+        {
+          url: "https://video.twimg.com/vid/1080x1920/fhd.mp4",
+          fallbackUrl: "https://video.twimg.com/vid/480x852/sd.mp4",
+          width: 1080,
+          height: 1920,
+        },
+      ],
+      stats: {},
+      extractor: "fxtwitter_api",
+    };
+    const resPortrait = await preparePostMedia(postPortrait, {
+      env,
+      origin: "https://bot.example.workers.dev",
+    });
+    expect(resPortrait.files).toHaveLength(0);
+    expect(resPortrait.gallery[0].originalUrl).toBe("https://video.twimg.com/vid/1080x1920/fhd.mp4");
+    expect(resPortrait.hdVideoLinks[0].label).toBe("HD Video (1080p)");
   });
 });

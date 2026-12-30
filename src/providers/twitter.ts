@@ -1,14 +1,12 @@
-/** X / Twitter extractor via FxTwitter JSON API (VxTwitter fallback) with 1080p MP4 & ?name=orig. */
+/** X / Twitter extractor via FxTwitter JSON API (VxTwitter fallback) with original/4K MP4 & ?name=orig. */
 
 import { API_HEADERS, cleanUrl, safeFetch } from "../http.js";
 import {
   CrawlError,
-  type FetchContext,
   type MediaImage,
   type MediaVideo,
   type PlatformProvider,
   type PostData,
-  type QualityMode,
 } from "../types.js";
 
 const TWITTER_HOSTS = new Set([
@@ -54,17 +52,18 @@ interface FxVariant {
   url?: string;
 }
 
-function parseVariantHeight(url: string): number {
+function parseVariantDimensions(url: string): { width: number; height: number; area: number } {
   const m = /\/(\d{2,4})x(\d{2,4})\//.exec(url);
-  if (!m) return 0;
-  return Number(m[2]) || 0;
+  if (!m) return { width: 0, height: 0, area: 0 };
+  const width = Number(m[1]) || 0;
+  const height = Number(m[2]) || 0;
+  return { width, height, area: width * height };
 }
 
 export function selectBestTwitterVideoVariant(
   variants: FxVariant[] | undefined,
   fallbackUrl: string,
-  quality: QualityMode,
-): { url: string; bitrate?: number; height?: number } {
+): { url: string; fallbackUrl?: string; bitrate?: number; width?: number; height?: number } {
   const mp4s = (variants ?? []).filter(
     (v): v is FxVariant & { url: string } =>
       typeof v?.url === "string" &&
@@ -75,43 +74,33 @@ export function selectBestTwitterVideoVariant(
     return { url: fallbackUrl };
   }
 
-  const enriched = mp4s.map((v) => ({
-    url: v.url,
-    bitrate: typeof v.bitrate === "number" ? v.bitrate : 0,
-    height: parseVariantHeight(v.url),
-  }));
+  const enriched = mp4s
+    .map((v) => {
+      const dims = parseVariantDimensions(v.url);
+      return {
+        url: v.url,
+        bitrate: typeof v.bitrate === "number" ? v.bitrate : 0,
+        width: dims.width,
+        height: dims.height,
+        area: dims.area,
+      };
+    })
+    .sort((a, b) => b.area - a.area || b.bitrate - a.bitrate);
 
-  if (quality === "compact") {
-    const capped = enriched
-      .filter((v) => v.height === 0 || v.height <= 720)
-      .sort((a, b) => b.bitrate - a.bitrate);
-    if (capped.length > 0) return capped[0];
-  }
-
-  // Best mode: prefer <=1080p highest bitrate, or highest overall if >1080p only
-  const hd1080 = enriched
-    .filter((v) => v.height === 0 || v.height <= 1080)
-    .sort((a, b) => b.height - a.height || b.bitrate - a.bitrate);
-  if (hd1080.length > 0) {
-    const chosen = hd1080[0];
-    return {
-      url: chosen.url,
-      bitrate: chosen.bitrate || undefined,
-      height: chosen.height || undefined,
-    };
-  }
-  enriched.sort((a, b) => b.bitrate - a.bitrate);
+  const chosen = enriched[0];
+  const second = enriched.find((v) => v.url !== chosen.url);
   return {
-    url: enriched[0].url,
-    bitrate: enriched[0].bitrate || undefined,
-    height: enriched[0].height || undefined,
+    url: chosen.url,
+    fallbackUrl: second?.url ?? (fallbackUrl && fallbackUrl !== chosen.url ? fallbackUrl : undefined),
+    bitrate: chosen.bitrate || undefined,
+    width: chosen.width || undefined,
+    height: chosen.height || undefined,
   };
 }
 
 export function parseFxTwitterTweet(
   tweet: Record<string, unknown>,
   sourceUrl: string,
-  quality: QualityMode,
   depth = 0,
 ): PostData {
   const author = (tweet.author ?? {}) as Record<string, unknown>;
@@ -167,12 +156,11 @@ export function parseFxTwitterTweet(
     const picked = selectBestTwitterVideoVariant(
       Array.isArray(obj.variants) ? (obj.variants as FxVariant[]) : undefined,
       baseUrl,
-      quality,
     );
     videos.push({
       url: picked.url,
-      fallbackUrl: baseUrl !== picked.url ? baseUrl : undefined,
-      width: typeof obj.width === "number" ? obj.width : undefined,
+      fallbackUrl: picked.fallbackUrl,
+      width: picked.width ?? (typeof obj.width === "number" ? obj.width : undefined),
       height: picked.height ?? (typeof obj.height === "number" ? obj.height : undefined),
       duration: typeof obj.duration === "number" ? obj.duration : undefined,
       bitrate: picked.bitrate,
@@ -191,7 +179,7 @@ export function parseFxTwitterTweet(
 
   const sharedPost =
     depth === 0 && tweet.quote && typeof tweet.quote === "object"
-      ? parseFxTwitterTweet(tweet.quote as Record<string, unknown>, sourceUrl, quality, 1)
+      ? parseFxTwitterTweet(tweet.quote as Record<string, unknown>, sourceUrl, 1)
       : undefined;
 
   const permalinkRaw = typeof tweet.url === "string" ? tweet.url : sourceUrl;
@@ -303,7 +291,7 @@ export function parseVxTwitterTweet(
   };
 }
 
-async function fetchTwitter(url: string, ctx: FetchContext): Promise<PostData> {
+async function fetchTwitter(url: string): Promise<PostData> {
   const match = STATUS_RE.exec(new URL(url).pathname);
   if (!match?.groups) {
     throw new CrawlError(`Not a valid X/Twitter status URL: ${url}`, "parse_failed");
@@ -318,7 +306,7 @@ async function fetchTwitter(url: string, ctx: FetchContext): Promise<PostData> {
     if (resp.status === 200) {
       const payload = resp.json<Record<string, unknown>>();
       if (payload.tweet && typeof payload.tweet === "object") {
-        return parseFxTwitterTweet(payload.tweet as Record<string, unknown>, url, ctx.quality);
+        return parseFxTwitterTweet(payload.tweet as Record<string, unknown>, url);
       }
     } else if (resp.status === 404) {
       throw new CrawlError("Post not found or account is private.", "not_found");

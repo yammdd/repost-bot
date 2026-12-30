@@ -45,7 +45,7 @@ import { resolveTranslationScopes } from "./security/permissions.js";
 import { redactSecrets } from "./security/redactor.js";
 import { D1KeyVault, type ScopeLLMConfig } from "./security/vault.js";
 import { D1Store } from "./storage/d1-store.js";
-import { CrawlError, type Env, type MatchedLink, type PostData, type QualityMode } from "./types.js";
+import { CrawlError, type Env, type MatchedLink, type PostData } from "./types.js";
 
 const ERROR_MESSAGES: Record<string, string> = {
   invalid_url: "Provide a valid public http:// or https:// post URL.",
@@ -122,7 +122,6 @@ async function resolveActiveTranslator(
 async function processRepost(
   interaction: DiscordInteraction,
   link: MatchedLink,
-  quality: QualityMode,
   env: Env,
   origin: string,
   translation: { enabled: boolean; targetLangCode?: string } = { enabled: false },
@@ -157,7 +156,7 @@ async function processRepost(
       }
     }
 
-    const ctx = { env, quality, origin };
+    const ctx = { env, origin };
     const rawPost = await fetchPost(link, ctx);
 
     if (
@@ -295,7 +294,7 @@ async function handleCommand(
         "No supported social media link found in that message. Run /supported to check platforms.",
       );
     }
-    ctx.waitUntil(processRepost(interaction, link, "best", env, origin));
+    ctx.waitUntil(processRepost(interaction, link, env, origin));
     return Response.json({ type: RESPONSE_DEFERRED_CHANNEL_MESSAGE });
   }
 
@@ -304,8 +303,6 @@ async function handleCommand(
     const opts = data.options ?? [];
     const rawUrl = String(opts.find((o) => o.name === "url")?.value ?? "");
     const spoiler = Boolean(opts.find((o) => o.name === "spoiler")?.value ?? false);
-    const qualityRaw = String(opts.find((o) => o.name === "quality")?.value ?? "best");
-    const quality: QualityMode = qualityRaw === "compact" ? "compact" : "best";
     const translateOpt = opts.find((o) => o.name === "translate")?.value;
     const targetLangRaw = opts.find((o) => o.name === "target_lang")?.value;
     const targetLangCode =
@@ -330,7 +327,7 @@ async function handleCommand(
     }
 
     ctx.waitUntil(
-      processRepost(interaction, link, quality, env, origin, {
+      processRepost(interaction, link, env, origin, {
         enabled: wantsTranslate,
         targetLangCode,
       }),

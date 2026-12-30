@@ -1,13 +1,11 @@
-/** Twitch Clips extractor via public GraphQL (1080p60 MP4 + signed token). */
+/** Twitch Clips extractor via public GraphQL (highest resolution / 4K60 MP4 + signed token). */
 
 import { cleanUrl, extractMetaTags, parseIsoToUnix, safeFetch } from "../http.js";
 import {
   CrawlError,
-  type FetchContext,
   type MediaVideo,
   type PlatformProvider,
   type PostData,
-  type QualityMode,
 } from "../types.js";
 
 const TWITCH_GQL_ENDPOINT = "https://gql.twitch.tv/gql";
@@ -50,8 +48,7 @@ export function pickTwitchVideoSource(
   qualities: TwitchQuality[] | undefined,
   token: string,
   sig: string,
-  quality: QualityMode,
-): { url: string; height?: number } | null {
+): { url: string; fallbackUrl?: string; height?: number } | null {
   const valid = (qualities ?? []).filter(
     (q): q is TwitchQuality & { sourceURL: string } =>
       typeof q?.sourceURL === "string" && q.sourceURL.startsWith("http"),
@@ -66,21 +63,23 @@ export function pickTwitchVideoSource(
     }))
     .sort((a, b) => b.height - a.height || b.fps - a.fps);
 
-  const chosen =
-    quality === "compact"
-      ? ranked.find((q) => q.height <= 720) ?? ranked[ranked.length - 1]
-      : ranked.find((q) => q.height <= 1080) ?? ranked[0];
-
-  const sep = chosen.sourceURL.includes("?") ? "&" : "?";
-  const signedUrl = `${chosen.sourceURL}${sep}sig=${encodeURIComponent(sig)}&token=${encodeURIComponent(token)}`;
-  return { url: signedUrl, height: chosen.height || undefined };
+  const sign = (sourceURL: string): string => {
+    const sep = sourceURL.includes("?") ? "&" : "?";
+    return `${sourceURL}${sep}sig=${encodeURIComponent(sig)}&token=${encodeURIComponent(token)}`;
+  };
+  const chosen = ranked[0];
+  const second = ranked.find((q) => q.sourceURL !== chosen.sourceURL);
+  return {
+    url: sign(chosen.sourceURL),
+    fallbackUrl: second ? sign(second.sourceURL) : undefined,
+    height: chosen.height || undefined,
+  };
 }
 
 export function parseTwitchGqlResponse(
   clip: Record<string, unknown>,
   tokenClip: Record<string, unknown> | undefined,
   sourceUrl: string,
-  quality: QualityMode,
 ): PostData | null {
   const slug = typeof clip.slug === "string" ? clip.slug : undefined;
   const broadcaster = (clip.broadcaster ?? {}) as Record<string, unknown>;
@@ -95,10 +94,11 @@ export function parseTwitchGqlResponse(
     : [];
 
   const videos: MediaVideo[] = [];
-  const picked = sig && token ? pickTwitchVideoSource(qualities, token, sig, quality) : null;
+  const picked = sig && token ? pickTwitchVideoSource(qualities, token, sig) : null;
   if (picked) {
     videos.push({
       url: picked.url,
+      fallbackUrl: picked.fallbackUrl,
       height: picked.height,
       duration: typeof clip.durationSeconds === "number" ? clip.durationSeconds : undefined,
       thumbnailUrl: typeof clip.thumbnailURL === "string" ? clip.thumbnailURL : undefined,
@@ -148,7 +148,7 @@ export function parseTwitchGqlResponse(
   };
 }
 
-async function fetchTwitch(url: string, ctx: FetchContext): Promise<PostData> {
+async function fetchTwitch(url: string): Promise<PostData> {
   const slug = extractTwitchClipSlug(url);
   if (!slug) {
     throw new CrawlError(`Not a valid Twitch clip URL: ${url}`, "parse_failed");
@@ -193,7 +193,7 @@ async function fetchTwitch(url: string, ctx: FetchContext): Promise<PostData> {
         | Record<string, unknown>
         | undefined;
       if (clip) {
-        const parsed = parseTwitchGqlResponse(clip, tokenClip, url, ctx.quality);
+        const parsed = parseTwitchGqlResponse(clip, tokenClip, url);
         if (parsed) return parsed;
       } else if (arr[0]?.data) {
         throw new CrawlError("Twitch clip not found.", "not_found");

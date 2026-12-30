@@ -54,7 +54,7 @@ const LANGUAGE_CHOICES = LANGUAGE_LIST.map((lang) => ({
 const commands = [
   {
     name: "repost",
-    description: "Render a social media post with HQ images and 1080p video via Components V2.",
+    description: "Render a social media post with original HQ images and best/original video via Components V2.",
     type: 1, // CHAT_INPUT
     integration_types: [0, 1],
     contexts: [0, 1, 2],
@@ -70,16 +70,6 @@ const commands = [
         description: "Hide the rendered card and media behind a spoiler",
         type: 5, // BOOLEAN
         required: false,
-      },
-      {
-        name: "quality",
-        description: "Preferred video quality preset (default: best / 1080p)",
-        type: 3, // STRING
-        required: false,
-        choices: [
-          { name: "Best (1080p / original)", value: "best" },
-          { name: "Compact (<= 720p)", value: "compact" },
-        ],
       },
       {
         name: "translate",

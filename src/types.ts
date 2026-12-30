@@ -17,8 +17,6 @@ export interface Env {
   ALLOW_LOCAL_ENDPOINTS?: string;
 }
 
-export type QualityMode = "best" | "compact";
-
 export type CrawlErrorReason =
   | "not_found"
   | "login_required"
@@ -105,7 +103,6 @@ export interface PostData {
 
 export interface FetchContext {
   env: Env;
-  quality: QualityMode;
   origin: string;
 }
 

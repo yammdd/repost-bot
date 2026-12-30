@@ -1,14 +1,12 @@
-/** TikTok extractor via TikWM HD API (no watermark 1080p + slideshows) with HTML fallback. */
+/** TikTok extractor via TikWM HD API (no watermark original/HD + slideshows) with SSR bitrateInfo fallback. */
 
 import { BROWSER_HEADERS, cleanUrl, extractJsonAfter, safeFetch } from "../http.js";
 import {
   CrawlError,
-  type FetchContext,
   type MediaImage,
   type MediaVideo,
   type PlatformProvider,
   type PostData,
-  type QualityMode,
 } from "../types.js";
 
 const TIKTOK_HOSTS = new Set([
@@ -29,10 +27,18 @@ export function canHandleTikTok(rawUrl: string): boolean {
   }
 }
 
+function resolveTikWmUrl(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) return trimmed;
+  if (trimmed.startsWith("/")) return `https://www.tikwm.com${trimmed}`;
+  return undefined;
+}
+
 export function parseTikWmResponse(
   payload: Record<string, unknown>,
   sourceUrl: string,
-  quality: QualityMode,
 ): PostData | null {
   if (payload.code !== 0 || !payload.data || typeof payload.data !== "object") {
     return null;
@@ -51,22 +57,24 @@ export function parseTikWmResponse(
 
   if (Array.isArray(d.images) && d.images.length > 0) {
     for (const img of d.images) {
-      if (typeof img === "string" && img.startsWith("http")) {
-        images.push({ url: img });
+      const imgUrl = resolveTikWmUrl(img);
+      if (imgUrl) {
+        images.push({ url: imgUrl });
       }
     }
   } else {
-    const hdPlay = typeof d.hdplay === "string" && d.hdplay.startsWith("http") ? d.hdplay : undefined;
-    const play = typeof d.play === "string" && d.play.startsWith("http") ? d.play : undefined;
-    const chosen = quality === "compact" ? play ?? hdPlay : hdPlay ?? play;
-    const fallback = chosen === hdPlay ? play : undefined;
+    const hdPlay = resolveTikWmUrl(d.hdplay);
+    const play = resolveTikWmUrl(d.play);
+    const chosen = hdPlay ?? play;
+    const fallback = hdPlay && play && hdPlay !== play ? play : undefined;
     if (chosen) {
       videos.push({
         url: chosen,
         fallbackUrl: fallback,
+        width: typeof d.width === "number" ? d.width : undefined,
+        height: typeof d.height === "number" ? d.height : undefined,
         duration: typeof d.duration === "number" ? d.duration : undefined,
-        height: chosen === hdPlay ? 1080 : undefined,
-        thumbnailUrl: typeof d.cover === "string" ? d.cover : undefined,
+        thumbnailUrl: resolveTikWmUrl(d.cover),
         mimeType: "video/mp4",
         hasAudio: true,
       });
@@ -124,17 +132,54 @@ export function parseTikTokHtmlFallback(html: string, sourceUrl: string, finalUr
         }
       }
       const videos: MediaVideo[] = [];
-      const playAddr = typeof video.playAddr === "string" ? video.playAddr : undefined;
-      if (images.length === 0 && playAddr && playAddr.startsWith("http")) {
-        videos.push({
-          url: playAddr,
-          width: typeof video.width === "number" ? video.width : undefined,
-          height: typeof video.height === "number" ? video.height : undefined,
-          duration: typeof video.duration === "number" ? video.duration : undefined,
-          headers: { Referer: "https://www.tiktok.com/" },
-          mimeType: "video/mp4",
-          hasAudio: true,
-        });
+      if (images.length === 0) {
+        const bitrateInfo = Array.isArray(video.bitrateInfo) ? video.bitrateInfo : [];
+        const ranked = bitrateInfo
+          .map((raw) => {
+            if (!raw || typeof raw !== "object") return null;
+            const entry = raw as Record<string, unknown>;
+            const playAddrObj = (entry.PlayAddr ?? {}) as Record<string, unknown>;
+            const urlList = Array.isArray(playAddrObj.UrlList) ? playAddrObj.UrlList : [];
+            const url = urlList.find((u): u is string => typeof u === "string" && u.startsWith("http"));
+            if (!url) return null;
+            const width = typeof playAddrObj.Width === "number" ? playAddrObj.Width : 0;
+            const height = typeof playAddrObj.Height === "number" ? playAddrObj.Height : 0;
+            const bitrate = typeof entry.Bitrate === "number" ? entry.Bitrate : 0;
+            const codec = String(entry.CodecType ?? "").toLowerCase();
+            const isAvc = codec.includes("h264") || codec.includes("avc") ? 1 : 0;
+            return { url, width, height, area: width * height, bitrate, isAvc };
+          })
+          .filter((x): x is NonNullable<typeof x> => x !== null)
+          .sort((a, b) => b.area - a.area || b.isAvc - a.isAvc || b.bitrate - a.bitrate);
+
+        if (ranked.length > 0) {
+          const best = ranked[0];
+          const second = ranked.find((r) => r.url !== best.url);
+          videos.push({
+            url: best.url,
+            fallbackUrl: second?.url,
+            width: best.width || undefined,
+            height: best.height || undefined,
+            bitrate: best.bitrate || undefined,
+            duration: typeof video.duration === "number" ? video.duration : undefined,
+            headers: { Referer: "https://www.tiktok.com/" },
+            mimeType: "video/mp4",
+            hasAudio: true,
+          });
+        } else {
+          const playAddr = typeof video.playAddr === "string" ? video.playAddr : undefined;
+          if (playAddr && playAddr.startsWith("http")) {
+            videos.push({
+              url: playAddr,
+              width: typeof video.width === "number" ? video.width : undefined,
+              height: typeof video.height === "number" ? video.height : undefined,
+              duration: typeof video.duration === "number" ? video.duration : undefined,
+              headers: { Referer: "https://www.tiktok.com/" },
+              mimeType: "video/mp4",
+              hasAudio: true,
+            });
+          }
+        }
       }
       const handle = typeof author.uniqueId === "string" ? author.uniqueId : undefined;
       return {
@@ -165,7 +210,7 @@ export function parseTikTokHtmlFallback(html: string, sourceUrl: string, finalUr
   return null;
 }
 
-async function fetchTikTok(url: string, ctx: FetchContext): Promise<PostData> {
+async function fetchTikTok(url: string): Promise<PostData> {
   try {
     const apiUrl = `https://www.tikwm.com/api/?url=${encodeURIComponent(url)}&hd=1`;
     const resp = await safeFetch(apiUrl, {
@@ -177,7 +222,7 @@ async function fetchTikTok(url: string, ctx: FetchContext): Promise<PostData> {
     });
     if (resp.status === 200) {
       const payload = resp.json<Record<string, unknown>>();
-      const parsed = parseTikWmResponse(payload, url, ctx.quality);
+      const parsed = parseTikWmResponse(payload, url);
       if (parsed && (parsed.images.length > 0 || parsed.videos.length > 0 || parsed.text)) {
         return parsed;
       }

@@ -5,8 +5,8 @@ import { isAllowedProxyUrl, resolveProxySecret, signProxyUrl } from "./proxy.js"
 import { CrawlError, type FetchContext, type MediaImage, type MediaVideo, type PostData } from "./types.js";
 
 export const MAX_GALLERY_ITEMS = 10;
-export const MAX_SINGLE_FILE_BYTES = 15 * 1024 * 1024;
-export const MAX_TOTAL_ATTACHMENT_BYTES = 18 * 1024 * 1024;
+export const MAX_SINGLE_FILE_BYTES = 19 * 1024 * 1024;
+export const MAX_TOTAL_ATTACHMENT_BYTES = Math.floor(19.5 * 1024 * 1024);
 export const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
 
 export interface UploadedFile {
@@ -214,12 +214,14 @@ export async function preparePostMedia(
       let attached = false;
       const fallbackUrl = v.fallbackUrl && isSafePublicUrl(v.fallbackUrl) ? v.fallbackUrl : undefined;
 
-      const tryAttachVideo = async (videoUrl: string): Promise<"attached" | "too_large" | "failed"> => {
+      const tryAttachVideo = async (
+        videoUrl: string,
+      ): Promise<"attached" | "too_large" | "timeout" | "failed"> => {
         if (!isSafePublicUrl(videoUrl)) return "failed";
         const probeCap = Math.min(singleCap, remaining);
         if (probeCap < 100_000) return "too_large";
 
-        // Fast HEAD probe avoids downloading 50-150 MB 1080p videos into Worker memory
+        // Fast HEAD probe avoids downloading huge 1080p/4K videos into Worker memory
         try {
           const head = await safeHead(videoUrl, reqHeaders, 5_000);
           if (head.status >= 200 && head.status < 300 && head.contentLength !== null) {
@@ -266,6 +268,9 @@ export async function preparePostMedia(
           return "attached";
         } catch (err) {
           if (err instanceof CrawlError && err.reason === "too_large") return "too_large";
+          if (err instanceof Error && (err.name === "AbortError" || err.name === "TimeoutError")) {
+            return "timeout";
+          }
           return "failed";
         }
       };
@@ -274,6 +279,7 @@ export async function preparePostMedia(
       if (res === "attached") {
         attached = true;
       } else if (res === "failed" && fallbackUrl) {
+        // Only fall back on genuine HTTP/format failures — never downgrade on size/timeout.
         const fbRes = await tryAttachVideo(fallbackUrl);
         if (fbRes === "attached") attached = true;
       }
@@ -291,10 +297,16 @@ export async function preparePostMedia(
             isProxied: target.isProxied,
             originalUrl: proxyTarget,
           });
+          const shortSide = v.width && v.height ? Math.min(v.width, v.height) : v.height;
+          let baseLabel = "Original Video";
+          if (shortSide && shortSide >= 2160) baseLabel = `4K Video (${shortSide}p)`;
+          else if (shortSide && shortSide >= 1440) baseLabel = `2K Video (${shortSide}p)`;
+          else if (shortSide && shortSide >= 720) baseLabel = `HD Video (${shortSide}p)`;
+          else if (shortSide && shortSide > 0) baseLabel = `Video (${shortSide}p)`;
           const label =
             videos.length > 1
-              ? `HD Video ${videoIdx}${v.height ? ` (${v.height}p)` : ""}`
-              : `HD Video${v.height ? ` (${v.height}p)` : ""}`;
+              ? baseLabel.replace("Video", `Video ${videoIdx}`)
+              : baseLabel;
           hdVideoLinks.push({ label, url: target.url });
         }
       }

@@ -6,7 +6,7 @@ import { parseInstagramEmbedHtml, parseInstagramProxyOg } from "../src/providers
 import { parsePixivAjaxPayload } from "../src/providers/pixiv.js";
 import { parseRedditPostData, parseRxdditOgHtml } from "../src/providers/reddit.js";
 import { parseThreadsHtml } from "../src/providers/threads.js";
-import { parseTikWmResponse } from "../src/providers/tiktok.js";
+import { parseTikTokHtmlFallback, parseTikWmResponse } from "../src/providers/tiktok.js";
 import { parseTumblrHtml } from "../src/providers/tumblr.js";
 import { parseTwitchGqlResponse } from "../src/providers/twitch.js";
 import {
@@ -58,33 +58,39 @@ describe("Multi-platform routing & Context Menu extraction", () => {
 });
 
 describe("Provider parsers (offline synthetic fixtures)", () => {
-  it("X/Twitter: selects 1080p mp4, upgrades :orig photo, extracts community note & NSFW", () => {
+  it("X/Twitter: picks 4K and portrait 1080p mp4 without <=1080 height truncation, upgrades :orig photo, extracts community note & NSFW", () => {
     expect(upgradeTwitterImageUrl("https://pbs.twimg.com/media/ABC.jpg?name=large")).toBe(
       "https://pbs.twimg.com/media/ABC.jpg?name=orig",
     );
 
-    const best = selectBestTwitterVideoVariant(
+    const best4k = selectBestTwitterVideoVariant(
       [
         { content_type: "application/x-mpegURL", url: "https://video.twimg.com/pl/master.m3u8" },
         { content_type: "video/mp4", bitrate: 832000, url: "https://video.twimg.com/vid/640x360/low.mp4" },
+        { content_type: "video/mp4", bitrate: 12000000, url: "https://video.twimg.com/vid/3840x2160/4k.mp4" },
         { content_type: "video/mp4", bitrate: 4320000, url: "https://video.twimg.com/vid/1920x1080/hd.mp4" },
         { content_type: "video/mp4", bitrate: 2176000, url: "https://video.twimg.com/vid/1280x720/mid.mp4" },
       ],
       "https://video.twimg.com/fallback.mp4",
-      "best",
     );
-    expect(best.url).toContain("1920x1080");
-    expect(best.height).toBe(1080);
+    expect(best4k.url).toContain("3840x2160");
+    expect(best4k.width).toBe(3840);
+    expect(best4k.height).toBe(2160);
+    expect(best4k.fallbackUrl).toContain("1920x1080");
 
-    const compact = selectBestTwitterVideoVariant(
+    // Regression: portrait 1080x1920 must NOT be dropped down to 480x852.
+    const portrait = selectBestTwitterVideoVariant(
       [
-        { content_type: "video/mp4", bitrate: 4320000, url: "https://video.twimg.com/vid/1920x1080/hd.mp4" },
-        { content_type: "video/mp4", bitrate: 2176000, url: "https://video.twimg.com/vid/1280x720/mid.mp4" },
+        { content_type: "video/mp4", bitrate: 950000, url: "https://video.twimg.com/vid/480x852/sd.mp4" },
+        { content_type: "video/mp4", bitrate: 2176000, url: "https://video.twimg.com/vid/720x1280/hd.mp4" },
+        { content_type: "video/mp4", bitrate: 5500000, url: "https://video.twimg.com/vid/1080x1920/fhd.mp4" },
       ],
-      "https://video.twimg.com/fallback.mp4",
-      "compact",
+      "https://video.twimg.com/vid/480x852/sd.mp4",
     );
-    expect(compact.url).toContain("1280x720");
+    expect(portrait.url).toContain("1080x1920");
+    expect(portrait.width).toBe(1080);
+    expect(portrait.height).toBe(1920);
+    expect(portrait.fallbackUrl).toContain("720x1280");
 
     const post = parseFxTwitterTweet(
       {
@@ -109,7 +115,6 @@ describe("Provider parsers (offline synthetic fixtures)", () => {
         likes: 99,
       },
       "https://x.com/alice/status/123",
-      "best",
     );
     expect(post.isNsfw).toBe(true);
     expect(post.communityNote).toBe("Readers added context.");
@@ -117,14 +122,14 @@ describe("Provider parsers (offline synthetic fixtures)", () => {
     expect(post.videos[0].url).toContain("1920x1080");
   });
 
-  it("TikTok: handles hdplay 1080p video and photo slideshows", () => {
+  it("TikTok: handles relative hdplay URLs, photo slideshows, and SSR bitrateInfo highest-res selection", () => {
     const vid = parseTikWmResponse(
       {
         code: 0,
         data: {
           id: "7001",
           title: "Cool clip",
-          hdplay: "https://tikwm.com/hd.mp4",
+          hdplay: "/video/media/hdplay/7001.mp4",
           play: "https://tikwm.com/sd.mp4",
           duration: 18,
           author: { unique_id: "creator", nickname: "Creator" },
@@ -132,9 +137,8 @@ describe("Provider parsers (offline synthetic fixtures)", () => {
         },
       },
       "https://vt.tiktok.com/abc/",
-      "best",
     );
-    expect(vid?.videos[0].url).toBe("https://tikwm.com/hd.mp4");
+    expect(vid?.videos[0].url).toBe("https://www.tikwm.com/video/media/hdplay/7001.mp4");
     expect(vid?.videos[0].fallbackUrl).toBe("https://tikwm.com/sd.mp4");
 
     const slide = parseTikWmResponse(
@@ -148,10 +152,52 @@ describe("Provider parsers (offline synthetic fixtures)", () => {
         },
       },
       "https://www.tiktok.com/@creator/photo/7002",
-      "best",
     );
     expect(slide?.images).toHaveLength(2);
     expect(slide?.videos).toHaveLength(0);
+
+    const ssrJson = JSON.stringify({
+      __DEFAULT_SCOPE__: {
+        "webapp.video-detail": {
+          itemInfo: {
+            itemStruct: {
+              id: "7003",
+              desc: "SSR HQ",
+              author: { uniqueId: "creator" },
+              video: {
+                playAddr: "https://v16.tiktokcdn.com/480.mp4",
+                bitrateInfo: [
+                  {
+                    Bitrate: 600000,
+                    CodecType: "h264",
+                    PlayAddr: { UrlList: ["https://v16.tiktokcdn.com/576.mp4"], Width: 576, Height: 1024 },
+                  },
+                  {
+                    Bitrate: 2500000,
+                    CodecType: "bytevc1",
+                    PlayAddr: { UrlList: ["https://v16.tiktokcdn.com/1080-hevc.mp4"], Width: 1080, Height: 1920 },
+                  },
+                  {
+                    Bitrate: 2000000,
+                    CodecType: "avc1",
+                    PlayAddr: { UrlList: ["https://v16.tiktokcdn.com/1080-avc.mp4"], Width: 1080, Height: 1920 },
+                  },
+                ],
+              },
+            },
+          },
+        },
+      },
+    });
+    const ssrPost = parseTikTokHtmlFallback(
+      `<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">${ssrJson}</script>`,
+      "https://www.tiktok.com/@creator/video/7003",
+      "https://www.tiktok.com/@creator/video/7003",
+    );
+    expect(ssrPost?.videos[0].url).toBe("https://v16.tiktokcdn.com/1080-avc.mp4");
+    expect(ssrPost?.videos[0].fallbackUrl).toBe("https://v16.tiktokcdn.com/1080-hevc.mp4");
+    expect(ssrPost?.videos[0].width).toBe(1080);
+    expect(ssrPost?.videos[0].height).toBe(1920);
   });
 
   it("Bluesky: resolves PDS getBlob MP4 for video posts", async () => {
@@ -189,7 +235,7 @@ describe("Provider parsers (offline synthetic fixtures)", () => {
     );
   });
 
-  it("Twitch: picks signed 1080p clip source", () => {
+  it("Twitch: picks highest resolution clip source (4K60 / 1440p60) with no 1080p cap", () => {
     const post = parseTwitchGqlResponse(
       {
         slug: "EpicClip",
@@ -204,13 +250,15 @@ describe("Provider parsers (offline synthetic fixtures)", () => {
         videoQualities: [
           { quality: "720", frameRate: 60, sourceURL: "https://clips-media-assets2.twitch.tv/720.mp4" },
           { quality: "1080", frameRate: 60, sourceURL: "https://clips-media-assets2.twitch.tv/1080.mp4" },
+          { quality: "1440", frameRate: 60, sourceURL: "https://clips-media-assets2.twitch.tv/1440.mp4" },
+          { quality: "2160", frameRate: 60, sourceURL: "https://clips-media-assets2.twitch.tv/2160.mp4" },
         ],
       },
       "https://clips.twitch.tv/EpicClip",
-      "best",
     );
-    expect(post?.videos[0].url).toContain("1080.mp4?sig=sig123");
-    expect(post?.videos[0].height).toBe(1080);
+    expect(post?.videos[0].url).toContain("2160.mp4?sig=sig123");
+    expect(post?.videos[0].fallbackUrl).toContain("1440.mp4?sig=sig123");
+    expect(post?.videos[0].height).toBe(2160);
   });
 
   it("Pixiv: extracts multi-page original URLs with Referer, NSFW flag & Ugoira notice", () => {
@@ -334,6 +382,31 @@ describe("Provider parsers (offline synthetic fixtures)", () => {
     expect(reel?.text).toBe("Line 1\n\nLine 2");
     expect(reel?.stats).toEqual({ reactions: 2400, comments: 50, shares: undefined, views: 79000 });
     expect(reel?.videos[0].url).toBe("https://video.fbcdn.net/reel_hd.mp4");
+
+    const progHtml = `
+      <html><body>
+        <script type="application/json">{"data":{"node_v2":{"post_id":"999","comet_sections":{"content":{"story":{"message":{"text":"Modern HD"},"actors":[{"name":"Page"}],"attachments":[{"styles":{"attachment":{"media":{"__typename":"Video","is_playable":true,"videoDeliveryResponseFragment":{"videoDeliveryResponseResult":{"progressive_urls":[{"progressive_url":"https://video.fbcdn.net/prog_sd.mp4","metadata":{"quality":"SD"}},{"progressive_url":"https://video.fbcdn.net/prog_hd.mp4","metadata":{"quality":"HD"}}]}}}}}}]}}}}}}</script>
+      </body></html>
+    `;
+    const progPost = parseFacebookHtml(
+      progHtml,
+      "https://www.facebook.com/reel/999/",
+      "https://www.facebook.com/reel/999/",
+    );
+    expect(progPost?.videos[0].url).toBe("https://video.fbcdn.net/prog_hd.mp4");
+    expect(progPost?.videos[0].fallbackUrl).toBe("https://video.fbcdn.net/prog_sd.mp4");
+
+    const rawProgHtml = `
+      <html><head><meta property="og:title" content="Raw HD" /></head>
+      <body><script>var x={"metadata":{"quality":"SD"},"progressive_url":"https:\\/\\/video.fbcdn.net\\/raw_sd.mp4"};var y={"progressive_url":"https:\\/\\/video.fbcdn.net\\/raw_hd.mp4","metadata":{"quality":"HD"}};</script></body></html>
+    `;
+    const rawProgPost = parseFacebookHtml(
+      rawProgHtml,
+      "https://www.facebook.com/reel/1000/",
+      "https://www.facebook.com/reel/1000/",
+    );
+    expect(rawProgPost?.videos[0].url).toBe("https://video.fbcdn.net/raw_hd.mp4");
+    expect(rawProgPost?.videos[0].fallbackUrl).toBe("https://video.fbcdn.net/raw_sd.mp4");
   });
 
   it("Facebook: parses Reel og:title stats/author and merges truncated multiline og:description cleanly", () => {
@@ -434,7 +507,6 @@ describe("Provider parsers (offline synthetic fixtures)", () => {
 
     const post = await facebookProvider.fetch(shareUrl, {
       env: { DISCORD_APP_ID: "1", DISCORD_PUBLIC_KEY: "00".repeat(32) },
-      quality: "best",
       origin: "https://bot.example.workers.dev",
     });
     expect(post.extractor).toBe("facebook_opengraph_fallback");
@@ -461,10 +533,11 @@ describe("Provider parsers (offline synthetic fixtures)", () => {
     expect(fallback?.text).toBe("Fallback body");
 
     const matchedHtml = `
-      <script type="application/json">{"thread_items":[{"post":{"code":"WANTED","caption":{"text":"Clip"},"user":{"username":"target"},"carousel_media":[{"video_versions":[{"url":"https://scontent.cdninstagram.com/720.mp4","width":720,"height":1280},{"url":"https://scontent.cdninstagram.com/1080.mp4","width":1080,"height":1920}]}]}}]}</script>
+      <script type="application/json">{"thread_items":[{"post":{"code":"WANTED","caption":{"text":"Clip"},"user":{"username":"target"},"carousel_media":[{"video_versions":[{"url":"https://scontent.cdninstagram.com/360.mp4","width":360,"height":640},{"url":"https://scontent.cdninstagram.com/720.mp4","width":720,"height":1280},{"url":"https://scontent.cdninstagram.com/1080.mp4","width":1080,"height":1920}]}]}}]}</script>
     `;
-    const matched = parseThreadsHtml(matchedHtml, "https://www.threads.com/@target/post/WANTED", "WANTED", "best");
+    const matched = parseThreadsHtml(matchedHtml, "https://www.threads.com/@target/post/WANTED", "WANTED");
     expect(matched?.videos[0].url).toBe("https://scontent.cdninstagram.com/1080.mp4");
+    expect(matched?.videos[0].fallbackUrl).toBe("https://scontent.cdninstagram.com/720.mp4");
   });
 
   it("Tumblr: extracts NPF images & video", () => {

@@ -102,7 +102,7 @@ export async function fetchPost(link: MatchedLink, ctx: FetchContext): Promise<P
     throw new Error(`Unknown provider: ${link.provider}`);
   }
 
-  const cacheKey = `${provider.name}:${ctx.quality}:${cleanUrl(link.url)}`;
+  const cacheKey = `${provider.name}:${cleanUrl(link.url)}`;
   const now = Date.now();
   const cached = isolateCache.get(cacheKey);
   if (cached && cached.expiresAt > now) {
@@ -127,7 +127,7 @@ export function formatSupportedPlatformsMessage(): string {
     ),
     "",
     "**Usage**",
-    "- `/repost url:<link> [spoiler] [quality:best|compact] [translate:True] [target_lang]`",
+    "- `/repost url:<link> [spoiler] [translate:True] [target_lang]`",
     "- Tip: Wrap a link in `||...||` to mark the card as a spoiler.",
     "",
     "**Optional AI Translation (BYOK)**",
