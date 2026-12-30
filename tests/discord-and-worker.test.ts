@@ -116,6 +116,48 @@ describe("Components V2 payload builder", () => {
     expect(JSON.stringify(rewritten)).not.toContain("attachment://vid_1.mp4");
     expect(JSON.stringify(rewritten)).toContain("https://bot.example.workers.dev/m/vid_1.mp4?u=abc");
   });
+
+  it("pairs short post body beside top-right avatar and puts stats + relative time in footer", () => {
+    const post: PostData = {
+      platform: "facebook",
+      sourceUrl: "https://www.facebook.com/reel/888/",
+      finalUrl: "https://www.facebook.com/reel/888/",
+      authorName: "Harry Potter Việt Nam",
+      createdAtUnix: 1735400000,
+      text: "Short caption\n\n#HarryPotter",
+      images: [],
+      videos: [],
+      stats: { reactions: 2400, comments: 50, views: 79000 },
+      extractor: "facebook_reel_sjs",
+    };
+
+    const payload = buildPostPayload(
+      post,
+      {
+        gallery: [{ kind: "video", mediaUrl: "attachment://vid_1.mp4", isProxied: false, originalUrl: "https://video.fbcdn.net/v.mp4" }],
+        files: [],
+        avatarUrl: "attachment://avatar.jpg",
+        hdVideoLinks: [],
+        totalSourceCount: 1,
+        overflowNote: null,
+        proxyFallbacks: {},
+      },
+      { requesterId: "42", spoiler: false, provider: getProvider("facebook") },
+    );
+
+    const children = (payload.components[0] as { components: Array<Record<string, unknown>> }).components;
+    const section = children[0];
+    expect(section.type).toBe(9);
+    const sectionTexts = section.components as Array<{ content: string }>;
+    expect(sectionTexts).toHaveLength(2);
+    expect(sectionTexts[0].content).toBe("**Harry Potter Việt Nam**");
+    expect(sectionTexts[0].content).not.toContain("###");
+    expect(sectionTexts[1].content).toBe("Short caption\n\n#HarryPotter");
+
+    const serialized = JSON.stringify(payload);
+    expect(serialized).toContain("2.4K reactions · 50 comments · 79K views");
+    expect(serialized).toContain("Facebook · <t:1735400000:R>");
+  });
 });
 
 describe("Cloudflare Worker entrypoint", () => {

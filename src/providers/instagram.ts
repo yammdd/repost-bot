@@ -191,6 +191,49 @@ export function parseInstagramEmbedHtml(
   };
 }
 
+function parseInstagramOgTitle(rawTitle?: string): {
+  authorName: string;
+  authorHandle?: string;
+  authorUrl?: string;
+  caption?: string;
+} {
+  const title = rawTitle?.trim() ?? "";
+  if (!title) return { authorName: "Instagram" };
+
+  let m = /^(.+?)\s*\(@([A-Za-z0-9._]+)\)\s*(?:on|•)\s*Instagram(?::\s*["“]?([\s\S]*?)["”]?)?$/i.exec(title);
+  if (m) {
+    return {
+      authorName: m[1].trim() || `@${m[2]}`,
+      authorHandle: `@${m[2]}`,
+      authorUrl: `https://www.instagram.com/${m[2]}/`,
+      caption: m[3]?.trim() || undefined,
+    };
+  }
+
+  m = /^@([A-Za-z0-9._]+)\s+on\s+Instagram(?::\s*["“]?([\s\S]*?)["”]?)?$/i.exec(title);
+  if (m) {
+    return {
+      authorName: `@${m[1]}`,
+      authorHandle: `@${m[1]}`,
+      authorUrl: `https://www.instagram.com/${m[1]}/`,
+      caption: m[2]?.trim() || undefined,
+    };
+  }
+
+  m = /^(.+?)\s+on\s+Instagram(?::\s*["“]?([\s\S]*?)["”]?)?$/i.exec(title);
+  if (m) {
+    return {
+      authorName: m[1].trim() || "Instagram",
+      caption: m[2]?.trim() || undefined,
+    };
+  }
+
+  if (title.length <= 80 && !title.includes("\n")) {
+    return { authorName: title };
+  }
+  return { authorName: "Instagram", caption: title };
+}
+
 export function parseInstagramProxyOg(
   html: string,
   sourceUrl: string,
@@ -200,9 +243,14 @@ export function parseInstagramProxyOg(
   const { first, all } = extractMetaTags(html);
   const ogVideo = first["og:video:secure_url"] ?? first["og:video"] ?? first["og:video:url"];
   const ogImages = (all["og:image"] ?? []).filter((u) => u.startsWith("http"));
-  const title = first["og:title"] ?? first["twitter:title"];
-  const desc = first["og:description"] ?? first["description"];
-  if (!ogVideo && ogImages.length === 0 && !desc) return null;
+  const parsedTitle = parseInstagramOgTitle(first["og:title"] ?? first["twitter:title"]);
+  const desc = (first["og:description"] ?? first["description"] ?? "").trim();
+  const titleCaption = parsedTitle.caption ?? "";
+  const bestText =
+    !desc || (/(?:\.{3}|…)\s*$/.test(desc) && titleCaption.length > desc.length)
+      ? titleCaption || desc || undefined
+      : desc;
+  if (!ogVideo && ogImages.length === 0 && !bestText) return null;
 
   const videos: MediaVideo[] =
     ogVideo && ogVideo.startsWith("http")
@@ -216,8 +264,10 @@ export function parseInstagramProxyOg(
     finalUrl: cleanUrl(`https://www.instagram.com/p/${code}/`),
     permalinkUrl: cleanUrl(`https://www.instagram.com/p/${code}/`),
     postId: code,
-    authorName: title || "Instagram",
-    text: desc || undefined,
+    authorName: parsedTitle.authorName,
+    authorHandle: parsedTitle.authorHandle,
+    authorUrl: parsedTitle.authorUrl,
+    text: bestText,
     images,
     videos,
     totalMediaCount: images.length + videos.length || undefined,

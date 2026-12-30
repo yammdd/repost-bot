@@ -3,6 +3,7 @@
 import {
   BROWSER_HEADERS,
   cleanUrl,
+  DISCORD_BOT_UA,
   decodeHtmlEntities,
   extractJsonScripts,
   extractMetaTags,
@@ -54,6 +55,11 @@ const SJS_MARKERS = [
   "playable_url_quality_hd",
   "attached_story",
   "RelayPrefetchedStreamCache",
+  "short_form_video_context",
+  "video_owner",
+  "creation_story",
+  "video_view_count",
+  "playable_duration_in_ms",
 ];
 
 export function canHandleFacebook(rawUrl: string): boolean {
@@ -506,6 +512,349 @@ function parseStoryNode(
   };
 }
 
+function parseCompactMetricCount(raw: string): number | undefined {
+  const m = /^\s*([\d.,]+)\s*([KMB])?\s*$/i.exec(raw);
+  if (!m) return undefined;
+  const suffix = (m[2] ?? "").toUpperCase();
+  const numStr = suffix ? m[1].replace(/,/g, "") : m[1].replace(/[.,]/g, "");
+  const val = Number(numStr);
+  if (!Number.isFinite(val)) return undefined;
+  const mult = suffix === "B" ? 1_000_000_000 : suffix === "M" ? 1_000_000 : suffix === "K" ? 1_000 : 1;
+  return Math.round(val * mult);
+}
+
+function parseStatsSegment(segment: string): PostStats | null {
+  const pieces = segment.split(/[·•,]/).map((s) => s.trim()).filter(Boolean);
+  if (pieces.length === 0) return null;
+  const stats: PostStats = {};
+  let matched = 0;
+
+  for (const piece of pieces) {
+    const m = /^([\d.,]+\s*[KMB]?)\s+(views?|reactions?|likes?|comments?|shares?)$/i.exec(piece);
+    if (!m) return null;
+    const count = parseCompactMetricCount(m[1]);
+    if (count === undefined) return null;
+    const unit = m[2].toLowerCase();
+    if (unit.startsWith("view")) stats.views = count;
+    else if (unit.startsWith("reaction") || unit.startsWith("like")) stats.reactions = count;
+    else if (unit.startsWith("comment")) stats.comments = count;
+    else if (unit.startsWith("share")) stats.shares = count;
+    matched++;
+  }
+  return matched > 0 ? stats : null;
+}
+
+function formatHashtagRun(text: string): string {
+  const m = /^(.*?)\s*((?:#[^\s#]+\s*)+)$/s.exec(text);
+  if (!m) return text;
+  const before = m[1].trimEnd();
+  const tags = m[2].trim();
+  if (!before) return tags;
+  return `${before}\n\n${tags}`;
+}
+
+function collapseWs(s: string): string {
+  return s.replace(/\s+/g, " ").trim();
+}
+
+function findOffsetAfterCollapsedPrefix(source: string, prefixCollapsed: string): number {
+  let si = 0;
+  let pi = 0;
+  while (si < source.length && /\s/.test(source[si])) si++;
+  while (si < source.length && pi < prefixCollapsed.length) {
+    if (/\s/.test(prefixCollapsed[pi])) {
+      if (!/\s/.test(source[si])) return -1;
+      while (si < source.length && /\s/.test(source[si])) si++;
+      pi++;
+      continue;
+    }
+    if (source[si] !== prefixCollapsed[pi]) return -1;
+    si++;
+    pi++;
+  }
+  return pi === prefixCollapsed.length ? si : -1;
+}
+
+function mergeFacebookOgCaption(titleCaption?: string, desc?: string): string | undefined {
+  const cleanTitle = titleCaption?.trim() || "";
+  const cleanDesc = desc?.trim() || "";
+  if (!cleanDesc) return cleanTitle ? formatHashtagRun(cleanTitle) : undefined;
+  if (!cleanTitle) return cleanDesc;
+
+  const isTruncated = /(?:\.{3}|…)\s*$/.test(cleanDesc);
+  if (isTruncated) {
+    const descWithoutEllipsis = cleanDesc.replace(/(?:\.{3}|…)\s*$/, "").trimEnd();
+    const prefixCollapsed = collapseWs(descWithoutEllipsis);
+    const titleCollapsed = collapseWs(cleanTitle);
+    if (prefixCollapsed && titleCollapsed.startsWith(prefixCollapsed)) {
+      const cut = findOffsetAfterCollapsedPrefix(cleanTitle, prefixCollapsed);
+      if (cut !== -1) {
+        const rawTail = cleanTitle.slice(cut);
+        if (!rawTail.trim()) return descWithoutEllipsis;
+        const formattedTail = formatHashtagRun(rawTail.trimStart());
+        const endsWithPunct = /[.!?…🎶😭😂❤️🖤✅❌]\s*$/u.test(descWithoutEllipsis);
+        const tailStartsWithTag = formattedTail.startsWith("#");
+        const tailStartsNewSentence = /^[A-ZÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚÝĂĐĨŨƠƯẠ-Ỹ]/.test(formattedTail);
+        const joiner =
+          tailStartsWithTag || (!endsWithPunct && tailStartsNewSentence) ? "\n\n" : " ";
+        return `${descWithoutEllipsis}${joiner}${formattedTail}`;
+      }
+    }
+  }
+
+  if (!cleanDesc.includes("\n") && cleanTitle.length > cleanDesc.length) {
+    return formatHashtagRun(cleanTitle);
+  }
+  return cleanDesc;
+}
+
+export function parseFacebookOgMetadata(
+  rawTitle?: string,
+  rawDesc?: string,
+): { authorName: string; text?: string; stats: PostStats } {
+  let stats: PostStats = {};
+  let authorName = "Facebook";
+  let titleCaption: string | undefined;
+
+  const parts = (rawTitle ?? "")
+    .split(/\s+\|\s+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  if (parts.length > 0 && parts[parts.length - 1].toLowerCase() === "facebook") {
+    parts.pop();
+  }
+
+  if (parts.length > 0) {
+    const parsedStats = parseStatsSegment(parts[0]);
+    if (parsedStats) {
+      stats = parsedStats;
+      parts.shift();
+    }
+  }
+
+  if (parts.length >= 2) {
+    const last = parts[parts.length - 1];
+    if (last.length <= 80 && !last.includes("#")) {
+      authorName = last;
+      parts.pop();
+    }
+    titleCaption = parts.join(" | ").trim() || undefined;
+  } else if (parts.length === 1) {
+    const only = parts[0];
+    if (
+      only.length <= 60 &&
+      !only.includes("#") &&
+      collapseWs(only) !== collapseWs(rawDesc ?? "")
+    ) {
+      authorName = only;
+    } else {
+      titleCaption = only;
+    }
+  }
+
+  const text = mergeFacebookOgCaption(titleCaption, rawDesc);
+  return { authorName, text, stats };
+}
+
+function findReelCandidates(
+  obj: unknown,
+): Array<{ score: number; node: Record<string, unknown> }> {
+  const found: Array<{ score: number; node: Record<string, unknown> }> = [];
+  if (!obj || typeof obj !== "object") return found;
+  if (Array.isArray(obj)) {
+    for (const item of obj) found.push(...findReelCandidates(item));
+    return found;
+  }
+
+  const rec = obj as Record<string, unknown>;
+  const hasSfvc = Boolean(rec.short_form_video_context && typeof rec.short_form_video_context === "object");
+  const hasCreationStory = Boolean(rec.creation_story && typeof rec.creation_story === "object");
+  const hasVideoFields = Boolean(
+    rec.video_owner ||
+      rec.browser_native_hd_url ||
+      rec.playable_url_quality_hd ||
+      rec.videoDeliveryLegacyFields,
+  );
+
+  if (hasSfvc) {
+    found.push({ score: 100, node: rec });
+    return found;
+  }
+  if (hasCreationStory && hasVideoFields) {
+    found.push({ score: 60, node: rec });
+    return found;
+  }
+
+  for (const [k, v] of Object.entries(rec)) {
+    if (k === "comment_list_renderer" || k === "interesting_top_level_comments") continue;
+    found.push(...findReelCandidates(v));
+  }
+  return found;
+}
+
+function extractAvatarFromRawHtml(rawHtml: string): string | undefined {
+  const m = /"profile_picture"\s*:\s*\{\s*"uri"\s*:\s*"(https:[^"]+)"/.exec(rawHtml);
+  if (!m) return undefined;
+  const candidate = decodeHtmlEntities(m[1].replace(/\\\//g, "/").replace(/\\u0026/g, "&"));
+  return /scontent|fbcdn\.net/i.test(candidate) ? candidate : undefined;
+}
+
+function parseReelNode(
+  node: Record<string, unknown>,
+  rawHtml: string,
+  sourceUrl: string,
+  finalUrl: string,
+  rawVideos: { hd?: string; sd?: string },
+): PostData {
+  const sfvc = (node.short_form_video_context ?? node) as Record<string, unknown>;
+  const creationStory = (sfvc.creation_story ?? node.creation_story ?? {}) as Record<string, unknown>;
+  const video = (sfvc.video ?? node.video ?? node) as Record<string, unknown>;
+  const actors = creationStory.actors as unknown[] | undefined;
+  const firstActor =
+    Array.isArray(actors) && actors[0] && typeof actors[0] === "object"
+      ? (actors[0] as Record<string, unknown>)
+      : undefined;
+  const videoOwner = ((sfvc.video_owner ?? video.owner ?? firstActor) ?? {}) as Record<string, unknown>;
+
+  const textCandidates = [
+    getIn(creationStory, "message", "text"),
+    getIn(video, "message", "text"),
+    getIn(video, "savable_description", "text"),
+    getIn(node, "message", "text"),
+    getIn(creationStory, "comet_sections", "content", "story", "message", "text"),
+  ]
+    .filter((t): t is string => typeof t === "string" && t.trim().length > 0)
+    .map((t) => t.trim());
+  const text =
+    textCandidates.length > 0
+      ? textCandidates.reduce((a, b) => (b.length > a.length ? b : a))
+      : undefined;
+
+  const ownerId = videoOwner.id !== undefined ? String(videoOwner.id) : undefined;
+  const authorName = typeof videoOwner.name === "string" ? videoOwner.name : undefined;
+  const authorUrlRaw = videoOwner.profile_url ?? videoOwner.url;
+  const authorUrl =
+    typeof authorUrlRaw === "string" && authorUrlRaw.startsWith("http")
+      ? cleanUrl(authorUrlRaw)
+      : ownerId && /^\d+$/.test(ownerId)
+        ? `https://www.facebook.com/profile.php?id=${ownerId}`
+        : undefined;
+  const avatarUri = getIn(videoOwner, "profile_picture", "uri");
+  const authorAvatar =
+    typeof avatarUri === "string" && avatarUri.startsWith("http")
+      ? avatarUri
+      : extractAvatarFromRawHtml(rawHtml);
+
+  const createdRaw = [
+    creationStory.creation_time,
+    video.publish_time,
+    video.created_time,
+    sfvc.creation_time,
+  ].find((v) => typeof v === "number" && v > 1_000_000_000) as number | undefined;
+
+  const fbObj = (sfvc.feedback ?? video.feedback ?? creationStory.feedback ?? node.feedback) as
+    | Record<string, unknown>
+    | undefined;
+  const reactions =
+    getIn(fbObj, "reaction_count", "count") ??
+    getIn(fbObj, "unified_reactors", "count") ??
+    getIn(fbObj, "likers", "count");
+  const comments =
+    getIn(fbObj, "comment_rendering_instance", "comments", "total_count") ??
+    getIn(fbObj, "total_comment_count") ??
+    getIn(fbObj, "comment_count", "total_count");
+  const shares = getIn(fbObj, "share_count", "count") ?? getIn(fbObj, "reshares", "count");
+  const views = sfvc.video_view_count ?? video.video_view_count ?? video.play_count ?? sfvc.play_count;
+
+  const videos: MediaVideo[] = [];
+  const extractedVid = extractBestVideo(video) ?? extractBestVideo(sfvc);
+  if (extractedVid) {
+    videos.push(extractedVid);
+  } else if (rawVideos.hd || rawVideos.sd) {
+    videos.push({
+      url: (rawVideos.hd ?? rawVideos.sd) as string,
+      fallbackUrl: rawVideos.hd && rawVideos.sd ? rawVideos.sd : undefined,
+      height: rawVideos.hd ? 1080 : undefined,
+      mimeType: "video/mp4",
+      hasAudio: true,
+    });
+  }
+
+  const permalink =
+    (typeof creationStory.permalink_url === "string" ? creationStory.permalink_url : undefined) ??
+    (typeof video.permalink_url === "string" ? video.permalink_url : undefined) ??
+    finalUrl;
+  const postId =
+    creationStory.post_id !== undefined
+      ? String(creationStory.post_id)
+      : video.id !== undefined
+        ? String(video.id)
+        : undefined;
+
+  return {
+    platform: "facebook",
+    sourceUrl,
+    finalUrl: cleanUrl(finalUrl),
+    permalinkUrl: cleanUrl(permalink),
+    postId,
+    authorName: authorName ?? "Facebook",
+    authorUrl,
+    authorAvatar,
+    createdAtUnix: createdRaw,
+    text,
+    images: [],
+    videos,
+    totalMediaCount: videos.length || undefined,
+    stats: {
+      reactions: typeof reactions === "number" ? reactions : undefined,
+      comments: typeof comments === "number" ? comments : undefined,
+      shares: typeof shares === "number" ? shares : undefined,
+      views: typeof views === "number" ? views : undefined,
+    },
+    extractor: "facebook_reel_sjs",
+  };
+}
+
+const RESERVED_FB_AUTHOR_PATHS = new Set([
+  "share",
+  "story.php",
+  "permalink.php",
+  "groups",
+  "watch",
+  "reel",
+  "reels",
+  "photo",
+  "photo.php",
+  "videos",
+  "login",
+]);
+
+function deriveAuthorUrlFromOgUrl(ogUrl?: string): string | undefined {
+  if (!ogUrl) return undefined;
+  try {
+    const parsed = new URL(ogUrl);
+    if (!FB_HOSTS.has(parsed.hostname.toLowerCase())) return undefined;
+    const m = /^\/([A-Za-z0-9._-]+)\/posts\//i.exec(parsed.pathname);
+    if (!m) return undefined;
+    const slug = m[1];
+    if (RESERVED_FB_AUTHOR_PATHS.has(slug.toLowerCase())) return undefined;
+    return `https://www.facebook.com/${slug}`;
+  } catch {
+    return undefined;
+  }
+}
+
+function isShareOrShortFbUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+    return host === "fb.watch" || parsed.pathname.toLowerCase().includes("/share/");
+  } catch {
+    return false;
+  }
+}
+
 export function parseFacebookHtml(
   rawHtml: string,
   sourceUrl: string,
@@ -534,6 +883,18 @@ export function parseFacebookHtml(
     return post;
   }
 
+  const reelCandidates: Array<{ score: number; node: Record<string, unknown> }> = [];
+  for (const p of payloads) {
+    reelCandidates.push(...findReelCandidates(p));
+  }
+  if (reelCandidates.length > 0) {
+    reelCandidates.sort((a, b) => b.score - a.score);
+    const reel = parseReelNode(reelCandidates[0].node, rawHtml, sourceUrl, finalUrl, rawVideos);
+    if (reel.text || reel.videos.length > 0) {
+      return reel;
+    }
+  }
+
   const { first } = extractMetaTags(rawHtml);
   const ogVideo = first["og:video:secure_url"] ?? first["og:video"] ?? first["og:video:url"];
   const ogImage = first["og:image"];
@@ -544,54 +905,152 @@ export function parseFacebookHtml(
     return null;
   }
 
+  const ogMeta = parseFacebookOgMetadata(title, desc);
+  const ogImageAlt = first["og:image:alt"];
+  const isProfilePic = Boolean(
+    ogImage &&
+      (ogImageAlt === ogMeta.authorName ||
+        (/\/t39\.30808-1\//i.test(ogImage) && (first["twitter:card"] ?? "").toLowerCase() === "summary")),
+  );
+  const htmlAvatar = extractAvatarFromRawHtml(rawHtml);
+  const authorAvatar = isProfilePic ? (htmlAvatar ?? ogImage) : htmlAvatar;
   const videoUrl = rawVideos.hd ?? ogVideo ?? rawVideos.sd;
   const videos: MediaVideo[] =
     videoUrl && videoUrl.startsWith("http")
       ? [{ url: videoUrl, fallbackUrl: rawVideos.sd, mimeType: "video/mp4", hasAudio: true }]
       : [];
   const images: MediaImage[] =
-    videos.length === 0 && ogImage && ogImage.startsWith("http") ? [{ url: ogImage }] : [];
+    videos.length === 0 && ogImage && ogImage.startsWith("http") && !isProfilePic
+      ? [{ url: ogImage }]
+      : [];
 
   return {
     platform: "facebook",
     sourceUrl,
     finalUrl: cleanUrl(finalUrl),
     permalinkUrl: first["og:url"] ? cleanUrl(first["og:url"]) : undefined,
-    authorName: title,
-    text: desc,
+    authorName: ogMeta.authorName,
+    authorUrl: deriveAuthorUrlFromOgUrl(first["og:url"]),
+    authorAvatar,
+    text: ogMeta.text,
     images,
     videos,
     totalMediaCount: images.length + videos.length || undefined,
-    stats: {},
+    stats: ogMeta.stats,
     extractor: "facebook_opengraph_fallback",
   };
 }
 
-async function fetchFacebook(url: string, ctx: FetchContext): Promise<PostData> {
-  const norm = normalizeFbUrl(url);
+async function fetchWithBrowser(
+  targetUrl: string,
+  sourceUrl: string,
+  ctx: FetchContext,
+): Promise<{ post: PostData | null; hitLogin: boolean }> {
   const headers: Record<string, string> = { ...BROWSER_HEADERS };
   if (ctx.env.FB_COOKIE) headers.Cookie = ctx.env.FB_COOKIE;
 
-  const resp = await safeFetch(norm, { headers, maxBytes: 10_000_000 });
-  if (resp.status !== 200) {
-    throw new CrawlError(`Facebook returned HTTP ${resp.status}`, "http_error");
+  try {
+    const resp = await safeFetch(targetUrl, { headers, maxBytes: 10_000_000 });
+    if (resp.status !== 200) {
+      return { post: null, hitLogin: false };
+    }
+    const finalPath = new URL(resp.url).pathname.toLowerCase();
+    if (finalPath.includes("/login") || finalPath.includes("checkpoint")) {
+      return { post: null, hitLogin: true };
+    }
+    return { post: parseFacebookHtml(resp.text(), sourceUrl, resp.url), hitLogin: false };
+  } catch {
+    return { post: null, hitLogin: false };
   }
-  const finalPath = new URL(resp.url).pathname.toLowerCase();
-  if (finalPath.includes("/login") || finalPath.includes("checkpoint")) {
+}
+
+async function fetchWithDiscordBot(
+  targetUrl: string,
+  sourceUrl: string,
+): Promise<{ post: PostData | null; canonicalUrl?: string; hitLogin: boolean }> {
+  try {
+    const resp = await safeFetch(targetUrl, {
+      headers: { "User-Agent": DISCORD_BOT_UA, Accept: "text/html" },
+      maxBytes: 2_000_000,
+      timeoutMs: 10_000,
+    });
+    if (resp.status !== 200) {
+      return { post: null, hitLogin: false };
+    }
+    const finalPath = new URL(resp.url).pathname.toLowerCase();
+    if (finalPath.includes("/login") || finalPath.includes("checkpoint")) {
+      return { post: null, hitLogin: true };
+    }
+    const html = resp.text();
+    const { first } = extractMetaTags(html);
+    const ogUrl = first["og:url"];
+    const canonicalUrl =
+      ogUrl &&
+      ogUrl.startsWith("http") &&
+      canHandleFacebook(ogUrl) &&
+      !isShareOrShortFbUrl(ogUrl) &&
+      !ogUrl.toLowerCase().includes("/login")
+        ? ogUrl
+        : undefined;
+    const post = parseFacebookHtml(html, sourceUrl, resp.url);
+    return { post, canonicalUrl, hitLogin: false };
+  } catch {
+    return { post: null, hitLogin: false };
+  }
+}
+
+async function fetchFacebook(url: string, ctx: FetchContext): Promise<PostData> {
+  const norm = normalizeFbUrl(url);
+  let sawLogin = false;
+
+  if (isShareOrShortFbUrl(norm)) {
+    const botRes = await fetchWithDiscordBot(norm, url);
+    sawLogin = sawLogin || botRes.hitLogin;
+
+    if (botRes.canonicalUrl) {
+      const ssrRes = await fetchWithBrowser(botRes.canonicalUrl, url, ctx);
+      sawLogin = sawLogin || ssrRes.hitLogin;
+      if (ssrRes.post) {
+        if (!ssrRes.post.authorAvatar && botRes.post?.authorAvatar) {
+          ssrRes.post.authorAvatar = botRes.post.authorAvatar;
+        }
+        return ssrRes.post;
+      }
+    }
+
+    if (botRes.post) {
+      return botRes.post;
+    }
+
+    const fallbackBrowser = await fetchWithBrowser(norm, url, ctx);
+    sawLogin = sawLogin || fallbackBrowser.hitLogin;
+    if (fallbackBrowser.post) {
+      return fallbackBrowser.post;
+    }
+  } else {
+    const browserRes = await fetchWithBrowser(norm, url, ctx);
+    sawLogin = sawLogin || browserRes.hitLogin;
+    if (browserRes.post) {
+      return browserRes.post;
+    }
+
+    const botRes = await fetchWithDiscordBot(norm, url);
+    sawLogin = sawLogin || botRes.hitLogin;
+    if (botRes.post) {
+      return botRes.post;
+    }
+  }
+
+  if (sawLogin) {
     throw new CrawlError(
       "Facebook redirected to login/checkpoint (set FB_COOKIE for login-walled public posts).",
       "login_required",
     );
   }
-
-  const post = parseFacebookHtml(resp.text(), url, resp.url);
-  if (!post) {
-    throw new CrawlError(
-      "Could not extract Facebook post data (may be private or blocked on edge IP).",
-      "parse_failed",
-    );
-  }
-  return post;
+  throw new CrawlError(
+    "Could not extract Facebook post data (may be private or blocked on edge IP).",
+    "parse_failed",
+  );
 }
 
 export const facebookProvider: PlatformProvider = {

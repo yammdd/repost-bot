@@ -246,6 +246,37 @@ function findPostByCode(obj: unknown, targetCode: string): Record<string, unknow
   return null;
 }
 
+function parseThreadsOgTitle(rawTitle?: string): {
+  authorName: string;
+  authorHandle?: string;
+  authorUrl?: string;
+} {
+  const title = rawTitle?.trim() ?? "";
+  if (!title) return { authorName: "Threads" };
+
+  let m = /^(.+?)\s*\(@([A-Za-z0-9._]+)\)\s+on\s+Threads$/i.exec(title);
+  if (m) {
+    return {
+      authorName: m[1].trim() || `@${m[2]}`,
+      authorHandle: `@${m[2]}`,
+      authorUrl: `https://www.threads.com/@${m[2]}`,
+    };
+  }
+  m = /^@([A-Za-z0-9._]+)\s+on\s+Threads$/i.exec(title);
+  if (m) {
+    return {
+      authorName: `@${m[1]}`,
+      authorHandle: `@${m[1]}`,
+      authorUrl: `https://www.threads.com/@${m[1]}`,
+    };
+  }
+  m = /^(.+?)\s+on\s+Threads$/i.exec(title);
+  if (m) {
+    return { authorName: m[1].trim() || "Threads" };
+  }
+  return { authorName: title.length <= 80 ? title : "Threads" };
+}
+
 export function parseThreadsHtml(
   rawHtml: string,
   sourceUrl: string,
@@ -266,6 +297,7 @@ export function parseThreadsHtml(
   const desc = first["og:description"];
   if (!desc && !ogImage && !ogVideo) return null;
 
+  const parsedTitle = parseThreadsOgTitle(first["og:title"]);
   const videos: MediaVideo[] =
     ogVideo && ogVideo.startsWith("http")
       ? [{ url: ogVideo, mimeType: "video/mp4", hasAudio: true }]
@@ -278,7 +310,9 @@ export function parseThreadsHtml(
     sourceUrl,
     finalUrl: cleanUrl(sourceUrl),
     permalinkUrl: first["og:url"] ? cleanUrl(first["og:url"]) : cleanUrl(sourceUrl),
-    authorName: first["og:title"],
+    authorName: parsedTitle.authorName,
+    authorHandle: parsedTitle.authorHandle,
+    authorUrl: parsedTitle.authorUrl,
     text: desc,
     images,
     videos,

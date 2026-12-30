@@ -171,7 +171,7 @@ export function formatStatsLine(post: PostData): string | null {
     metric(post.stats.shares, isFb ? "share" : "repost", isFb ? "shares" : "reposts"),
     metric(post.stats.views, "view", "views"),
   ].filter((p): p is string => p !== null);
-  return parts.length > 0 ? parts.join(" | ") : null;
+  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 function quoteBlock(text: string): string {
@@ -230,18 +230,18 @@ export function buildPostPayload(
   const label = options.provider?.label ?? post.platform;
   const accentColor = options.provider?.color ?? 0x5865f2;
 
-  const authorMd = mdLink(post.authorName || "Unknown author", post.authorUrl);
+  const safeAuthorName = truncate(
+    (post.authorName || "Unknown author").replace(/\s+/g, " ").trim(),
+    80,
+  );
+  const authorMd = mdLink(safeAuthorName, post.authorUrl);
   let extra = "";
   if (post.authorHandle) {
     extra = ` \`${post.authorHandle.replace(/`/g, "").trim()}\``;
   } else if (post.groupName) {
-    extra = ` in ${mdLink(post.groupName, post.groupUrl)}`;
+    extra = ` in **${mdLink(truncate(post.groupName, 60), post.groupUrl)}**`;
   }
-
-  const metaParts = [label];
-  if (post.isNsfw) metaParts.push("Sensitive");
-  if (post.createdAtUnix) metaParts.push(`<t:${post.createdAtUnix}:f>`);
-  const headerText = truncate(`### ${authorMd}${extra}\n-# ${metaParts.join(" | ")}`, 500);
+  const headerText = truncate(`**${authorMd}**${extra}`, 240);
 
   const noteParts: string[] = [];
   if (media.overflowNote) noteParts.push(media.overflowNote);
@@ -249,7 +249,13 @@ export function buildPostPayload(
   const noticeBlock = noteParts.length > 0 ? truncate(noteParts.join("\n"), 300) : null;
 
   const statsLine = formatStatsLine(post);
-  const statsBlock = statsLine ? truncate(`-# ${statsLine}`, 200) : null;
+  const footerMetaParts = [label];
+  if (post.isNsfw) footerMetaParts.push("Sensitive");
+  if (post.createdAtUnix) footerMetaParts.push(`<t:${post.createdAtUnix}:R>`);
+  const footerLines: string[] = [];
+  if (statsLine) footerLines.push(`-# ${statsLine}`);
+  footerLines.push(`-# ${footerMetaParts.join(" · ")}`);
+  const footerBlock = truncate(footerLines.join("\n"), 300);
 
   let extBlock: string | null = null;
   if (post.externalLink) {
@@ -263,37 +269,57 @@ export function buildPostPayload(
   const fixedOverhead =
     headerText.length +
     (noticeBlock?.length ?? 0) +
-    (statsBlock?.length ?? 0) +
+    footerBlock.length +
     (extBlock?.length ?? 0);
   let remaining = Math.max(0, MAX_TOTAL_TEXT_CHARS - fixedOverhead);
-
-  const children: Record<string, unknown>[] = [];
-
-  // 1) Header with optional author avatar thumbnail
-  if (media.avatarUrl) {
-    children.push({
-      type: COMPONENT_SECTION,
-      components: [{ type: COMPONENT_TEXT_DISPLAY, content: headerText }],
-      accessory: {
-        type: COMPONENT_THUMBNAIL,
-        media: { url: media.avatarUrl },
-      },
-    });
-  } else {
-    children.push({ type: COMPONENT_TEXT_DISPLAY, content: headerText });
-  }
 
   const hasCommunityNote = Boolean(post.communityNote && post.communityNote.trim());
   const hasQuote = Boolean(post.sharedPost && (post.sharedPost.text || post.sharedPost.authorName));
   const noteReserve = hasCommunityNote ? Math.min(500, Math.floor(remaining / 4)) : 0;
   const quoteReserve = hasQuote ? Math.min(850, Math.floor(remaining / 3)) : 0;
 
-  // 2) Main post body text
+  let bodyText: string | null = null;
   if (post.text && remaining > 20) {
     const bodyBudget = Math.max(0, remaining - quoteReserve - noteReserve);
-    const bodyText = truncate(sanitizeText(post.text), bodyBudget);
+    const trimmed = truncate(sanitizeText(post.text), bodyBudget);
+    if (trimmed) {
+      bodyText = trimmed;
+      remaining -= trimmed.length;
+    }
+  }
+
+  const children: Record<string, unknown>[] = [];
+
+  // 1) Author header (+ body paired beside top-right avatar thumbnail for clean Embedded-style layout)
+  if (media.avatarUrl) {
+    if (bodyText && bodyText.length <= 1500) {
+      children.push({
+        type: COMPONENT_SECTION,
+        components: [
+          { type: COMPONENT_TEXT_DISPLAY, content: headerText },
+          { type: COMPONENT_TEXT_DISPLAY, content: bodyText },
+        ],
+        accessory: {
+          type: COMPONENT_THUMBNAIL,
+          media: { url: media.avatarUrl },
+        },
+      });
+    } else {
+      children.push({
+        type: COMPONENT_SECTION,
+        components: [{ type: COMPONENT_TEXT_DISPLAY, content: headerText }],
+        accessory: {
+          type: COMPONENT_THUMBNAIL,
+          media: { url: media.avatarUrl },
+        },
+      });
+      if (bodyText) {
+        children.push({ type: COMPONENT_TEXT_DISPLAY, content: bodyText });
+      }
+    }
+  } else {
+    children.push({ type: COMPONENT_TEXT_DISPLAY, content: headerText });
     if (bodyText) {
-      remaining -= bodyText.length;
       children.push({ type: COMPONENT_TEXT_DISPLAY, content: bodyText });
     }
   }
@@ -321,7 +347,7 @@ export function buildPostPayload(
       spAuthor = `${spAuthor} (${sp.authorHandle.replace(/`/g, "").trim()})`;
     }
     let spHeader = `-# Reposted from **${spAuthor}**`;
-    if (sp.createdAtUnix) spHeader += ` | <t:${sp.createdAtUnix}:R>`;
+    if (sp.createdAtUnix) spHeader += ` · <t:${sp.createdAtUnix}:R>`;
 
     let quoteText = spHeader;
     if (sp.text && remaining > spHeader.length + 20) {
@@ -351,11 +377,9 @@ export function buildPostPayload(
     children.push({ type: COMPONENT_TEXT_DISPLAY, content: noticeBlock });
   }
 
-  // 7) Stats footer + Action buttons (max 5 buttons in one ActionRow)
-  if (statsBlock) {
-    children.push({ type: COMPONENT_SEPARATOR, divider: true, spacing: 1 });
-    children.push({ type: COMPONENT_TEXT_DISPLAY, content: statsBlock });
-  }
+  // 7) Compact stats + platform/relative timestamp footer and Action buttons
+  children.push({ type: COMPONENT_SEPARATOR, divider: true, spacing: 1 });
+  children.push({ type: COMPONENT_TEXT_DISPLAY, content: footerBlock });
 
   const buttons: Record<string, unknown>[] = [];
   const origUrl = pickButtonUrl(post);

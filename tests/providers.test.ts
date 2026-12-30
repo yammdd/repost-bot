@@ -1,8 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { extractPdsEndpoint, parseBlueskyPost } from "../src/providers/bluesky.js";
-import { parseFacebookHtml } from "../src/providers/facebook.js";
+import { facebookProvider, parseFacebookHtml } from "../src/providers/facebook.js";
 import { extractFirstSupportedLink, resolveLink } from "../src/providers/index.js";
-import { parseInstagramEmbedHtml } from "../src/providers/instagram.js";
+import { parseInstagramEmbedHtml, parseInstagramProxyOg } from "../src/providers/instagram.js";
 import { parsePixivAjaxPayload } from "../src/providers/pixiv.js";
 import { parseRedditPostData, parseRxdditOgHtml } from "../src/providers/reddit.js";
 import { parseThreadsHtml } from "../src/providers/threads.js";
@@ -284,16 +284,27 @@ describe("Provider parsers (offline synthetic fixtures)", () => {
     expect(og?.videos[0].url).toBe("https://rxddit.com/m.mp4");
   });
 
-  it("Instagram: parses embed shortcode_media JSON with video", () => {
+  it("Instagram: parses embed shortcode_media JSON with video and cleans OG titles", () => {
     const html = `
       <script>window.__additionalDataLoaded('extra', {"gql_data":{"shortcode_media":{"is_video":true,"video_url":"https://scontent.cdninstagram.com/reel.mp4","display_url":"https://scontent.cdninstagram.com/thumb.jpg","dimensions":{"width":1080,"height":1920},"owner":{"username":"iguser","full_name":"IG User"},"edge_media_to_caption":{"edges":[{"node":{"text":"Reel caption"}}]}}});</script>
     `;
     const post = parseInstagramEmbedHtml(html, "https://www.instagram.com/reel/XYZ/", "XYZ");
     expect(post?.videos[0].url).toBe("https://scontent.cdninstagram.com/reel.mp4");
     expect(post?.authorHandle).toBe("@iguser");
+
+    const og = parseInstagramProxyOg(
+      '<meta property="og:title" content="Alice Smith (@alice.ig) on Instagram: &quot;Sunset view&quot;" /><meta property="og:description" content="Sunset view" /><meta property="og:image" content="https://scontent.cdninstagram.com/pic.jpg" />',
+      "https://www.instagram.com/p/ABC/",
+      "ABC",
+      "kkinstagram_og_fallback",
+    );
+    expect(og?.authorName).toBe("Alice Smith");
+    expect(og?.authorHandle).toBe("@alice.ig");
+    expect(og?.authorUrl).toBe("https://www.instagram.com/alice.ig/");
+    expect(og?.text).toBe("Sunset view");
   });
 
-  it("Facebook: extracts HD MP4 from Reel SSR JSON", () => {
+  it("Facebook: extracts HD MP4 from Reel SSR JSON and short_form_video_context", () => {
     const html = `
       <html><body>
         <script type="application/json">{"data":{"node_v2":{"post_id":"555","comet_sections":{"content":{"story":{"message":{"text":"FB Reel"},"actors":[{"name":"Page"}],"attachments":[{"styles":{"attachment":{"media":{"__typename":"Video","is_playable":true,"browser_native_hd_url":"https://video.fbcdn.net/hd.mp4","browser_native_sd_url":"https://video.fbcdn.net/sd.mp4"}}}}]}}}}}}</script>
@@ -306,12 +317,138 @@ describe("Provider parsers (offline synthetic fixtures)", () => {
     );
     expect(post?.videos[0].url).toBe("https://video.fbcdn.net/hd.mp4");
     expect(post?.videos[0].fallbackUrl).toBe("https://video.fbcdn.net/sd.mp4");
+
+    const sfvcHtml = `
+      <html><body>
+        <script type="application/json">{"short_form_video_context":{"video_view_count":79000,"video_owner":{"id":"100","name":"Harry Potter Việt Nam","profile_picture":{"uri":"https://scontent.fbcdn.net/avatar.jpg"}},"creation_story":{"post_id":"777","creation_time":1735400000,"message":{"text":"Line 1\\n\\nLine 2"}},"video":{"browser_native_hd_url":"https://video.fbcdn.net/reel_hd.mp4","browser_native_sd_url":"https://video.fbcdn.net/reel_sd.mp4"},"feedback":{"reaction_count":{"count":2400},"comment_rendering_instance":{"comments":{"total_count":50}}}}}</script>
+      </body></html>
+    `;
+    const reel = parseFacebookHtml(
+      sfvcHtml,
+      "https://www.facebook.com/reel/777/",
+      "https://www.facebook.com/reel/777/",
+    );
+    expect(reel?.extractor).toBe("facebook_reel_sjs");
+    expect(reel?.authorName).toBe("Harry Potter Việt Nam");
+    expect(reel?.authorAvatar).toBe("https://scontent.fbcdn.net/avatar.jpg");
+    expect(reel?.text).toBe("Line 1\n\nLine 2");
+    expect(reel?.stats).toEqual({ reactions: 2400, comments: 50, shares: undefined, views: 79000 });
+    expect(reel?.videos[0].url).toBe("https://video.fbcdn.net/reel_hd.mp4");
   });
 
-  it("Threads: picks matching shortcode carousel video & never returns wrong recommended post", () => {
+  it("Facebook: parses Reel og:title stats/author and merges truncated multiline og:description cleanly", () => {
+    const ogTitle =
+      "79K views · 2.4K reactions | 🖤 Ai bảo giáo sư Snape chỉ hợp với những bản nhạc u ám? Khi thầy bước vào lớp, thay vì giảng Hắc thuật thì... drop the beat 🎶😭 Snape ❌ giáo sư Độc dược lạnh lùng Snape ✅ DJ chính thức của Hogwarts Từ giờ mỗi lần thầy xuất hiện, trong đầu tôi tự động vang lên một bản nhạc khác luôn rồi 😂 #HarryPotter #Snape #SeverusSnape #Hogwarts #HarryPotterViệtNam | Harry Potter Việt Nam";
+    const ogDesc =
+      "🖤 Ai bảo giáo sư Snape chỉ hợp với những bản nhạc u ám?\n\nKhi thầy bước vào lớp, thay vì giảng Hắc thuật thì... drop the beat 🎶😭\n\nSnape ❌ giáo sư Độc dược lạnh lùng\nSnape ✅ DJ chính thức của Hogwarts...";
     const html = `
       <html><head>
-        <meta property="og:title" content="Target" />
+        <meta property="og:title" content="${ogTitle}" />
+        <meta property="og:description" content="${ogDesc}" />
+        <meta property="og:video" content="https://video.fbcdn.net/snape.mp4" />
+      </head></html>
+    `;
+    const post = parseFacebookHtml(
+      html,
+      "https://www.facebook.com/reel/888/",
+      "https://www.facebook.com/reel/888/",
+    );
+    expect(post?.extractor).toBe("facebook_opengraph_fallback");
+    expect(post?.authorName).toBe("Harry Potter Việt Nam");
+    expect(post?.stats.views).toBe(79000);
+    expect(post?.stats.reactions).toBe(2400);
+    expect(post?.text).toBe(
+      "🖤 Ai bảo giáo sư Snape chỉ hợp với những bản nhạc u ám?\n\nKhi thầy bước vào lớp, thay vì giảng Hắc thuật thì... drop the beat 🎶😭\n\nSnape ❌ giáo sư Độc dược lạnh lùng\nSnape ✅ DJ chính thức của Hogwarts\n\nTừ giờ mỗi lần thầy xuất hiện, trong đầu tôi tự động vang lên một bản nhạc khác luôn rồi 😂\n\n#HarryPotter #Snape #SeverusSnape #Hogwarts #HarryPotterViệtNam",
+    );
+  });
+
+  it("Facebook: treats text-only Discordbot og:image profile pic as avatar and preserves real post photos", () => {
+    const avatarUrl =
+      "https://scontent-hkg1-1.xx.fbcdn.net/v/t39.30808-1/666480485_n.jpg?stp=cp6_dst-jpg_tt6&ctp=s720x720&oh=1";
+    const textOnlyHtml = `
+      <html><head>
+        <meta property="og:title" content="Christiana Papagapiou" />
+        <meta property="og:description" content="There should be a Vietjet victim support group." />
+        <meta property="og:url" content="https://www.facebook.com/christiana.papagapiou/posts/there-should-be-a-vietjet-victim-support-group/30054592504146579/" />
+        <meta property="og:image:alt" content="Christiana Papagapiou" />
+        <meta property="og:image" content="${avatarUrl}" />
+        <meta name="twitter:card" content="summary" />
+      </head></html>
+    `;
+    const textPost = parseFacebookHtml(
+      textOnlyHtml,
+      "https://www.facebook.com/share/p/1F9fBy8zEc/?mibextid=wwXIfr",
+      "https://www.facebook.com/share/p/1F9fBy8zEc/?mibextid=wwXIfr",
+    );
+    expect(textPost?.authorName).toBe("Christiana Papagapiou");
+    expect(textPost?.authorUrl).toBe("https://www.facebook.com/christiana.papagapiou");
+    expect(textPost?.authorAvatar).toBe(avatarUrl);
+    expect(textPost?.images).toEqual([]);
+    expect(textPost?.text).toBe("There should be a Vietjet victim support group.");
+
+    const photoUrl = "https://scontent-hkg1-1.xx.fbcdn.net/v/t39.30808-6/999_n.jpg";
+    const photoHtml = `
+      <html><head>
+        <meta property="og:title" content="Photo Page" />
+        <meta property="og:description" content="Nice photo" />
+        <meta property="og:image" content="${photoUrl}" />
+        <meta name="twitter:card" content="summary_large_image" />
+      </head></html>
+    `;
+    const photoPost = parseFacebookHtml(
+      photoHtml,
+      "https://www.facebook.com/photopage/posts/123/",
+      "https://www.facebook.com/photopage/posts/123/",
+    );
+    expect(photoPost?.images).toEqual([{ url: photoUrl }]);
+    expect(photoPost?.authorAvatar).toBeUndefined();
+  });
+
+  it("Facebook: /share/p resolves via Discordbot fallback when browser fetch hits /login", async () => {
+    const shareUrl = "https://www.facebook.com/share/p/1F9fBy8zEc/?mibextid=wwXIfr";
+    const canonical =
+      "https://www.facebook.com/christiana.papagapiou/posts/there-should-be-a-vietjet-victim-support-group/30054592504146579/";
+    const ogHtml = `
+      <html><head>
+        <meta property="og:title" content="Christiana Papagapiou" />
+        <meta property="og:description" content="There should be a Vietjet victim support group." />
+        <meta property="og:url" content="${canonical}" />
+        <meta property="og:image:alt" content="Christiana Papagapiou" />
+        <meta property="og:image" content="https://scontent.fbcdn.net/v/t39.30808-1/av.jpg" />
+        <meta name="twitter:card" content="summary" />
+      </head></html>
+    `;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      const ua = headers["User-Agent"] ?? "";
+      if (ua.includes("Discordbot")) {
+        return new Response(ogHtml, { status: 200, headers: { "content-type": "text/html" } });
+      }
+      // Simulate Cloudflare edge IP getting redirected to Facebook login wall
+      return new Response(null, {
+        status: 302,
+        headers: { location: "https://www.facebook.com/login/?next=..." },
+      });
+    });
+
+    const post = await facebookProvider.fetch(shareUrl, {
+      env: { DISCORD_APP_ID: "1", DISCORD_PUBLIC_KEY: "00".repeat(32) },
+      quality: "best",
+      origin: "https://bot.example.workers.dev",
+    });
+    expect(post.extractor).toBe("facebook_opengraph_fallback");
+    expect(post.authorName).toBe("Christiana Papagapiou");
+    expect(post.authorUrl).toBe("https://www.facebook.com/christiana.papagapiou");
+    expect(post.images).toEqual([]);
+    expect(post.authorAvatar).toBe("https://scontent.fbcdn.net/v/t39.30808-1/av.jpg");
+    expect(post.text).toBe("There should be a Vietjet victim support group.");
+  });
+
+  it("Threads: picks matching shortcode carousel video, cleans OG title, & never returns wrong post", () => {
+    const html = `
+      <html><head>
+        <meta property="og:title" content="Target User (@target) on Threads" />
         <meta property="og:description" content="Fallback body" />
       </head><body>
         <script type="application/json">{"thread_items":[{"post":{"code":"WRONG","caption":{"text":"Bad"},"user":{"username":"x"}}}]}</script>
@@ -319,6 +456,8 @@ describe("Provider parsers (offline synthetic fixtures)", () => {
     `;
     const fallback = parseThreadsHtml(html, "https://www.threads.com/@target/post/WANTED", "WANTED");
     expect(fallback?.extractor).toBe("threads_opengraph_fallback");
+    expect(fallback?.authorName).toBe("Target User");
+    expect(fallback?.authorHandle).toBe("@target");
     expect(fallback?.text).toBe("Fallback body");
 
     const matchedHtml = `
