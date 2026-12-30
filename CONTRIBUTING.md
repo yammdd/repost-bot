@@ -1,18 +1,14 @@
 # Contributing Guide
 
-This document defines how we plan work, branch, commit, open pull requests, and ship changes to `repost-bot`. Keep changes small, focused, and easy to review.
-
-> **Production deploy note:** `main` auto-deploys to Railway on every push or merge. Never push untested code directly to `main`.
-
----
+This document defines how we plan work, branch, commit, open pull requests, and ship changes to `repost-bot`. Keep changes small, focused, dependency-free, and easy to review.
 
 ## 1. Workflow Overview
 
 1. **Align first:** Open or claim a GitHub Issue before writing code for anything larger than a small typo or bug fix.
 2. **Sync `main`:** Always branch from an up-to-date `main`.
 3. **Work on a short-lived branch:** Keep each branch focused on one logical change (one provider, one bug fix, or one refactor).
-4. **Verify locally:** Run bytecode compilation and the full offline test suite before pushing.
-5. **Open a Pull Request:** Fill out the PR template, keep the diff focused, and wait for CI (Python 3.11 and 3.13) to pass.
+4. **Verify locally:** Run TypeScript typechecking, the offline Vitest suite, and a Wrangler bundle dry-run before pushing.
+5. **Open a Pull Request:** Fill out the PR template, keep the diff focused, and wait for CI (Node.js 22) to pass.
 6. **Squash and merge:** Use **Squash and merge** so `main` stays linear and easy to revert, then delete the merged branch.
 
 ```bash
@@ -21,22 +17,18 @@ git pull origin main
 git checkout -b feat/short-description
 ```
 
----
-
 ## 2. Branch Naming
 
 Use lowercase `kebab-case` with a clear prefix:
 
 | Prefix | Use for | Example |
 | :--- | :--- | :--- |
-| `feat/` | New platform provider or user-facing capability | `feat/mastodon-provider` |
-| `fix/` | Bug fixes | `fix/facebook-album-count` |
-| `refactor/` | Internal cleanup without behavior change | `refactor/provider-registry` |
-| `docs/` | Documentation, assets, and templates | `docs/railway-setup` |
-| `test/` | Test additions or fixture cleanup | `test/ssrf-redirect-cases` |
-| `chore/` | Dependencies, CI, Docker, or Railway config | `chore/bump-discord-py` |
-
----
+| `feat/` | New platform provider or user-facing capability | `feat/bilibili-provider` |
+| `fix/` | Bug fixes | `fix/threads-video-selection` |
+| `refactor/` | Internal cleanup without behavior change | `refactor/media-budget` |
+| `docs/` | Documentation, assets, and templates | `docs/workers-setup` |
+| `test/` | Test additions or fixture cleanup | `test/proxy-range-cases` |
+| `chore/` | Dev tooling, CI, or Wrangler config | `chore/bump-wrangler` |
 
 ## 3. Commit Messages (Conventional Commits)
 
@@ -48,49 +40,37 @@ Follow [Conventional Commits](https://www.conventionalcommits.org/) in plain Eng
 
 **Allowed types:** `feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `perf`
 
-**Common scopes:** `bot`, `core`, `providers`, `facebook`, `twitter`, `threads`, `bluesky`, `media`, `security`, `deploy`, `ci`
-
-**Good examples:**
-- `fix(threads): match exact shortcode instead of first feed item`
-- `feat(providers): add Bluesky public thread extractor`
-- `test(security): cover private IPv6 SSRF rejection`
-
----
-
 ## 4. Local Verification
 
 Before opening a PR, verify that all automated checks pass locally:
 
 ```bash
-python -m compileall -q bot.py cli.py health.py http_utils.py media.py models.py providers tests
-python -m unittest discover -s tests -v
+npm run typecheck
+npm test
+npx wrangler deploy --dry-run --outdir dist
 ```
 
-Verify `git status` never includes `.env`, `downloads/`, or temporary scratch files.
-
----
+Verify `git status` never includes `.dev.vars`, `.env`, `dist/`, `node_modules/`, or temporary scratch files.
 
 ## 5. Adding a Platform Provider
 
-1. Create `providers/<platform>.py` with `can_handle`, `is_video_url`, and an async `fetch(url, client) -> PostData` using `http_utils.safe_get`.
-2. Export `PROVIDER = PlatformProvider(...)` with its name, display label, and accent color.
-3. Register `PROVIDER` in `PROVIDERS` inside `providers/__init__.py`.
-4. Add offline unit tests in `tests/test_bot.py` covering URL matching, parsing edge cases, and video detection.
-
----
+1. Create `src/providers/<platform>.ts` implementing `PlatformProvider` (`name`, `label`, `color`, `domainsSummary`, `supportsVideo`, `canHandle`, `fetch`) using `src/http.ts` (`safeFetch` / `safeHead`).
+2. Register the provider in `PROVIDERS` inside `src/providers/index.ts`.
+3. Add any required CDN host suffixes to `ALLOWED_PROXY_SUFFIXES` inside `src/proxy.ts`.
+4. Add offline synthetic unit tests in `tests/providers.test.ts` covering URL matching, parsing edge cases, and video/image selection.
 
 ## 6. Repository Map
 
 | Path | Responsibility |
 | :--- | :--- |
-| `bot.py` | Discord client lifecycle, `/repost` slash command, persistent Delete handler, Components V2 card builder |
-| `cli.py` | Standalone CLI inspector for testing extraction and image downloads offline from Discord |
-| `health.py` | `GET /healthz` readiness server for Railway and Docker |
-| `http_utils.py` | Shared `httpx.AsyncClient` factory, hop-by-hop SSRF guard, URL cleaner, single-flight TTL cache, per-user cooldown |
-| `media.py` | Streaming image downloader, PIL pixel guard, and threaded Discord upload-budget compression |
-| `models.py` | Shared `PostData`, `MediaImage`, `ExternalLink`, `PostStats`, and `CrawlError` types |
-| `providers/` | Provider contract (`base.py`), registry (`__init__.py`), and platform extractors (`facebook.py`, `twitter.py`, `threads.py`, `bluesky.py`) |
-| `scripts/` | Procedural asset generators (`generate_avatar.py`, `generate_banner.py`, `generate_preview.py`) |
-| `tests/` | Offline unit tests covering routing, SSRF, caching, compression, Components V2 limits, and copy hygiene |
+| `src/index.ts` | Cloudflare Worker entrypoint: `/healthz`, `/m/*` proxy route, Discord Ed25519 HTTP Interactions (`/repost`, `/supported`, Message Context Menu `Repost`, `Delete` button) |
+| `src/discord.ts` | Native Web Crypto Ed25519 verification, Components V2 payload builder, Webhook REST helpers |
+| `src/http.ts` | Hop-by-hop SSRF-guarded `safeFetch`/`safeHead`, URL cleaner, lightweight HTML/JSON scanners |
+| `src/media.ts` | Magic-byte detectors and dual-mode HQ image / 1080p video preparer (attachments + signed proxy fallback) |
+| `src/proxy.ts` | HMAC-SHA256 signed zero-copy media stream proxy with CDN host allowlist and `Range` forwarding |
+| `src/types.ts` | Shared `Env`, `PostData`, `MediaImage`, `MediaVideo`, `CrawlError`, and `PlatformProvider` types |
+| `src/providers/` | Registry (`index.ts`) and 11 platform extractors (`twitter`, `tiktok`, `instagram`, `facebook`, `threads`, `reddit`, `bluesky`, `pixiv`, `twitch`, `tumblr`, `youtube`) |
+| `src/scripts/` | Local utilities: `register-commands.ts` and `inspect.ts` |
+| `tests/` | Offline Vitest unit tests covering Ed25519, SSRF, proxy signing/streaming, all 11 providers, Components V2 limits, and Worker routing |
 
-Read [CODING_STANDARDS.md](CODING_STANDARDS.md) before writing code and [SECURITY.md](SECURITY.md) when modifying HTTP, parsing, or permission paths.
+Read [CODING_STANDARDS.md](CODING_STANDARDS.md) before writing code and [SECURITY.md](SECURITY.md) when modifying verification, HTTP, proxy, or permission paths.

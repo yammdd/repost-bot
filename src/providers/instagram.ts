@@ -1,0 +1,288 @@
+/** Instagram extractor (Post/Reel/Carousel) via embed JSON + kkinstagram/vxinstagram OG fallback. */
+
+import {
+  BROWSER_HEADERS,
+  cleanUrl,
+  DISCORD_BOT_UA,
+  decodeHtmlEntities,
+  extractJsonAfter,
+  extractMetaTags,
+  safeFetch,
+  stripHtmlTags,
+} from "../http.js";
+import {
+  CrawlError,
+  type FetchContext,
+  type MediaImage,
+  type MediaVideo,
+  type PlatformProvider,
+  type PostData,
+} from "../types.js";
+
+const IG_HOSTS = new Set([
+  "instagram.com",
+  "www.instagram.com",
+  "m.instagram.com",
+  "ddinstagram.com",
+  "kkinstagram.com",
+  "vxinstagram.com",
+]);
+
+const POST_RE = /^\/(?:[A-Za-z0-9._]+\/)?(?:p|reel|reels|tv)\/(?<code>[A-Za-z0-9_-]+)/i;
+const SHARE_RE = /^\/share\/(?:p|reel|reels)?\/?(?<code>[A-Za-z0-9_-]+)/i;
+
+export function extractInstagramCode(rawUrl: string): { code: string; isReel: boolean } | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (!IG_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+    const m = POST_RE.exec(parsed.pathname);
+    if (m?.groups?.code) {
+      return {
+        code: m.groups.code,
+        isReel: /\/reels?\//i.test(parsed.pathname),
+      };
+    }
+    const sm = SHARE_RE.exec(parsed.pathname);
+    if (sm?.groups?.code) {
+      return {
+        code: sm.groups.code,
+        isReel: /\/reel/i.test(parsed.pathname),
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function canHandleInstagram(rawUrl: string): boolean {
+  return extractInstagramCode(rawUrl) !== null;
+}
+
+function unescapeIgJsonUrl(raw: string): string {
+  return decodeHtmlEntities(raw.replace(/\\\//g, "/").replace(/\\u0026/g, "&"));
+}
+
+export function parseInstagramEmbedHtml(
+  html: string,
+  sourceUrl: string,
+  code: string,
+): PostData | null {
+  const gqlObj = extractJsonAfter(html, '"gql_data":');
+  const media =
+    (gqlObj as Record<string, unknown> | null)?.shortcode_media ??
+    extractJsonAfter(html, '"shortcode_media":');
+
+  if (media && typeof media === "object") {
+    const m = media as Record<string, unknown>;
+    const owner = (m.owner ?? {}) as Record<string, unknown>;
+    const username = typeof owner.username === "string" ? owner.username : undefined;
+    const fullName = typeof owner.full_name === "string" ? owner.full_name : username;
+    const avatar =
+      typeof owner.profile_pic_url === "string" ? owner.profile_pic_url : undefined;
+
+    const captionEdges = ((m.edge_media_to_caption as Record<string, unknown> | undefined)
+      ?.edges ?? []) as Array<Record<string, unknown>>;
+    const textRaw = ((captionEdges[0]?.node as Record<string, unknown> | undefined)?.text ??
+      "") as string;
+
+    const images: MediaImage[] = [];
+    const videos: MediaVideo[] = [];
+    const sidecarEdges = ((m.edge_sidecar_to_children as Record<string, unknown> | undefined)
+      ?.edges ?? []) as Array<Record<string, unknown>>;
+
+    if (sidecarEdges.length > 0) {
+      for (const edge of sidecarEdges) {
+        const node = edge?.node as Record<string, unknown> | undefined;
+        if (!node) continue;
+        if (node.is_video === true && typeof node.video_url === "string") {
+          videos.push({
+            url: node.video_url,
+            thumbnailUrl: typeof node.display_url === "string" ? node.display_url : undefined,
+            mimeType: "video/mp4",
+            hasAudio: true,
+          });
+        } else if (typeof node.display_url === "string") {
+          const dims = (node.dimensions ?? {}) as Record<string, unknown>;
+          images.push({
+            url: node.display_url,
+            width: typeof dims.width === "number" ? dims.width : undefined,
+            height: typeof dims.height === "number" ? dims.height : undefined,
+          });
+        }
+      }
+    } else if (m.is_video === true && typeof m.video_url === "string") {
+      const dims = (m.dimensions ?? {}) as Record<string, unknown>;
+      videos.push({
+        url: m.video_url,
+        width: typeof dims.width === "number" ? dims.width : undefined,
+        height: typeof dims.height === "number" ? dims.height : undefined,
+        thumbnailUrl: typeof m.display_url === "string" ? m.display_url : undefined,
+        mimeType: "video/mp4",
+        hasAudio: true,
+      });
+    } else if (typeof m.display_url === "string") {
+      const dims = (m.dimensions ?? {}) as Record<string, unknown>;
+      images.push({
+        url: m.display_url,
+        width: typeof dims.width === "number" ? dims.width : undefined,
+        height: typeof dims.height === "number" ? dims.height : undefined,
+      });
+    }
+
+    if (images.length > 0 || videos.length > 0) {
+      const likeCount = (m.edge_media_preview_like as Record<string, unknown> | undefined)?.count;
+      const commentCount = (m.edge_media_to_comment as Record<string, unknown> | undefined)?.count;
+      const permalink = `https://www.instagram.com/${m.is_video ? "reel" : "p"}/${code}/`;
+      return {
+        platform: "instagram",
+        sourceUrl,
+        finalUrl: permalink,
+        permalinkUrl: permalink,
+        postId: code,
+        authorName: fullName,
+        authorHandle: username ? `@${username}` : undefined,
+        authorUrl: username ? `https://www.instagram.com/${username}/` : undefined,
+        authorAvatar: avatar,
+        createdAtUnix:
+          typeof m.taken_at_timestamp === "number" ? m.taken_at_timestamp : undefined,
+        text: textRaw.trim() || undefined,
+        images,
+        videos,
+        totalMediaCount: images.length + videos.length,
+        stats: {
+          reactions: typeof likeCount === "number" ? likeCount : undefined,
+          comments: typeof commentCount === "number" ? commentCount : undefined,
+        },
+        extractor: "instagram_embed_json",
+      };
+    }
+  }
+
+  // Fallback: direct video_url or display_url regex inside embed HTML
+  const videoMatch = /"video_url":"(https:[^"]+)"/.exec(html);
+  const imgMatch = /class="EmbeddedMediaImage"[^>]*src="([^"]+)"/i.exec(html);
+  const captionMatch = /class="Caption"[^>]*>([\s\S]*?)<\/div>/i.exec(html);
+  const userMatch = /class="UsernameText"[^>]*>([^<]+)<\/span>/i.exec(html);
+
+  const videos: MediaVideo[] = videoMatch
+    ? [{ url: unescapeIgJsonUrl(videoMatch[1]), mimeType: "video/mp4", hasAudio: true }]
+    : [];
+  const images: MediaImage[] =
+    videos.length === 0 && imgMatch ? [{ url: decodeHtmlEntities(imgMatch[1]) }] : [];
+
+  if (images.length === 0 && videos.length === 0) return null;
+  const username = userMatch ? decodeHtmlEntities(userMatch[1]).trim() : undefined;
+  return {
+    platform: "instagram",
+    sourceUrl,
+    finalUrl: `https://www.instagram.com/p/${code}/`,
+    permalinkUrl: `https://www.instagram.com/p/${code}/`,
+    postId: code,
+    authorName: username ?? "Instagram",
+    authorHandle: username ? `@${username}` : undefined,
+    authorUrl: username ? `https://www.instagram.com/${username}/` : undefined,
+    text: captionMatch ? stripHtmlTags(captionMatch[1]) || undefined : undefined,
+    images,
+    videos,
+    totalMediaCount: images.length + videos.length,
+    stats: {},
+    extractor: "instagram_embed_html",
+  };
+}
+
+export function parseInstagramProxyOg(
+  html: string,
+  sourceUrl: string,
+  code: string,
+  extractor: string,
+): PostData | null {
+  const { first, all } = extractMetaTags(html);
+  const ogVideo = first["og:video:secure_url"] ?? first["og:video"] ?? first["og:video:url"];
+  const ogImages = (all["og:image"] ?? []).filter((u) => u.startsWith("http"));
+  const title = first["og:title"] ?? first["twitter:title"];
+  const desc = first["og:description"] ?? first["description"];
+  if (!ogVideo && ogImages.length === 0 && !desc) return null;
+
+  const videos: MediaVideo[] =
+    ogVideo && ogVideo.startsWith("http")
+      ? [{ url: ogVideo, mimeType: "video/mp4", hasAudio: true }]
+      : [];
+  const images: MediaImage[] = videos.length === 0 ? ogImages.map((u) => ({ url: u })) : [];
+
+  return {
+    platform: "instagram",
+    sourceUrl,
+    finalUrl: cleanUrl(`https://www.instagram.com/p/${code}/`),
+    permalinkUrl: cleanUrl(`https://www.instagram.com/p/${code}/`),
+    postId: code,
+    authorName: title || "Instagram",
+    text: desc || undefined,
+    images,
+    videos,
+    totalMediaCount: images.length + videos.length || undefined,
+    stats: {},
+    extractor,
+  };
+}
+
+async function fetchInstagram(url: string, ctx: FetchContext): Promise<PostData> {
+  const parsedInfo = extractInstagramCode(url);
+  if (!parsedInfo) {
+    throw new CrawlError(`Not a valid Instagram post/reel URL: ${url}`, "parse_failed");
+  }
+  const { code, isReel } = parsedInfo;
+
+  // Tier 1: Direct Instagram embed/captioned endpoint (supports optional IG_COOKIE)
+  try {
+    const headers: Record<string, string> = { ...BROWSER_HEADERS };
+    if (ctx.env.IG_COOKIE) headers.Cookie = ctx.env.IG_COOKIE;
+    const resp = await safeFetch(
+      `https://www.instagram.com/${isReel ? "reel" : "p"}/${code}/embed/captioned/`,
+      { headers, maxBytes: 4_000_000, timeoutMs: 10_000 },
+    );
+    if (resp.status === 200) {
+      const parsed = parseInstagramEmbedHtml(resp.text(), url, code);
+      if (parsed) return parsed;
+    }
+  } catch {
+    // Fall through to proxy OG endpoints
+  }
+
+  // Tier 2: kkinstagram / vxinstagram OpenGraph proxy fallbacks
+  const proxies: Array<[string, string]> = [
+    [`https://kkinstagram.com/${isReel ? "reel" : "p"}/${code}/`, "kkinstagram_og_fallback"],
+    [`https://vxinstagram.com/${isReel ? "reel" : "p"}/${code}/`, "vxinstagram_og_fallback"],
+  ];
+
+  for (const [proxyUrl, extractor] of proxies) {
+    try {
+      const resp = await safeFetch(proxyUrl, {
+        headers: { "User-Agent": DISCORD_BOT_UA, Accept: "text/html" },
+        maxBytes: 1_500_000,
+        timeoutMs: 8_000,
+      });
+      if (resp.status === 200) {
+        const parsed = parseInstagramProxyOg(resp.text(), url, code, extractor);
+        if (parsed) return parsed;
+      }
+    } catch {
+      // Try next proxy
+    }
+  }
+
+  throw new CrawlError(
+    "Could not extract Instagram post (Meta may be blocking this edge IP; set IG_COOKIE to improve reliability).",
+    "login_required",
+  );
+}
+
+export const instagramProvider: PlatformProvider = {
+  name: "instagram",
+  label: "Instagram",
+  color: 0xe1306c,
+  domainsSummary: "instagram.com/p|reel/*",
+  supportsVideo: true,
+  canHandle: canHandleInstagram,
+  fetch: fetchInstagram,
+};

@@ -1,0 +1,359 @@
+import { describe, expect, it } from "vitest";
+import { extractPdsEndpoint, parseBlueskyPost } from "../src/providers/bluesky.js";
+import { parseFacebookHtml } from "../src/providers/facebook.js";
+import { extractFirstSupportedLink, resolveLink } from "../src/providers/index.js";
+import { parseInstagramEmbedHtml } from "../src/providers/instagram.js";
+import { parsePixivAjaxPayload } from "../src/providers/pixiv.js";
+import { parseRedditPostData, parseRxdditOgHtml } from "../src/providers/reddit.js";
+import { parseThreadsHtml } from "../src/providers/threads.js";
+import { parseTikWmResponse } from "../src/providers/tiktok.js";
+import { parseTumblrHtml } from "../src/providers/tumblr.js";
+import { parseTwitchGqlResponse } from "../src/providers/twitch.js";
+import {
+  parseFxTwitterTweet,
+  selectBestTwitterVideoVariant,
+  upgradeTwitterImageUrl,
+} from "../src/providers/twitter.js";
+import { parseYouTubeOEmbed } from "../src/providers/youtube.js";
+
+describe("Multi-platform routing & Context Menu extraction", () => {
+  it("routes all 11 supported platforms and handles spoiler/angle wrappers", () => {
+    const cases: Array<[string, string, boolean]> = [
+      ["||https://x.com/alice/status/1900000000000000001?s=20||", "twitter", true],
+      ["<https://vm.tiktok.com/ZMexample/>", "tiktok", false],
+      ["https://www.instagram.com/reel/AbCdEf12345/", "instagram", false],
+      ["https://www.facebook.com/reel/1234567890/", "facebook", false],
+      ["https://fb.watch/xyz123/", "facebook", false],
+      ["https://www.threads.com/@bob/post/XyZ123", "threads", false],
+      ["https://www.reddit.com/r/pics/comments/abc123/test/", "reddit", false],
+      ["https://redd.it/abc123", "reddit", false],
+      ["https://bsky.app/profile/alice.bsky.social/post/3k123abc", "bluesky", false],
+      ["https://www.pixiv.net/en/artworks/123456789", "pixiv", false],
+      ["https://clips.twitch.tv/FunnyAwesomeClip", "twitch", false],
+      ["https://www.tumblr.com/someblog/987654321", "tumblr", false],
+      ["https://youtube.com/shorts/dQw4w9WgXcQ", "youtube", false],
+      ["https://youtu.be/dQw4w9WgXcQ", "youtube", false],
+    ];
+
+    for (const [raw, expectedProvider, expectedSpoiler] of cases) {
+      const { link, reason } = resolveLink(raw);
+      expect(reason, `failed for ${raw}`).toBeNull();
+      expect(link?.provider, `provider for ${raw}`).toBe(expectedProvider);
+      expect(link?.spoiler, `spoiler for ${raw}`).toBe(expectedSpoiler);
+    }
+
+    expect(resolveLink("https://example.com/nope").reason).toBe("unsupported");
+    expect(resolveLink("not-a-url").reason).toBe("invalid_url");
+  });
+
+  it("extracts the first supported link from arbitrary message text", () => {
+    const extracted = extractFirstSupportedLink(
+      "check docs https://example.com and look at ||https://www.tiktok.com/@u/video/12345||!",
+    );
+    expect(extracted?.provider).toBe("tiktok");
+    expect(extracted?.url).toBe("https://www.tiktok.com/@u/video/12345");
+    expect(extracted?.spoiler).toBe(true);
+    expect(extractFirstSupportedLink("no links here")).toBeNull();
+  });
+});
+
+describe("Provider parsers (offline synthetic fixtures)", () => {
+  it("X/Twitter: selects 1080p mp4, upgrades :orig photo, extracts community note & NSFW", () => {
+    expect(upgradeTwitterImageUrl("https://pbs.twimg.com/media/ABC.jpg?name=large")).toBe(
+      "https://pbs.twimg.com/media/ABC.jpg?name=orig",
+    );
+
+    const best = selectBestTwitterVideoVariant(
+      [
+        { content_type: "application/x-mpegURL", url: "https://video.twimg.com/pl/master.m3u8" },
+        { content_type: "video/mp4", bitrate: 832000, url: "https://video.twimg.com/vid/640x360/low.mp4" },
+        { content_type: "video/mp4", bitrate: 4320000, url: "https://video.twimg.com/vid/1920x1080/hd.mp4" },
+        { content_type: "video/mp4", bitrate: 2176000, url: "https://video.twimg.com/vid/1280x720/mid.mp4" },
+      ],
+      "https://video.twimg.com/fallback.mp4",
+      "best",
+    );
+    expect(best.url).toContain("1920x1080");
+    expect(best.height).toBe(1080);
+
+    const compact = selectBestTwitterVideoVariant(
+      [
+        { content_type: "video/mp4", bitrate: 4320000, url: "https://video.twimg.com/vid/1920x1080/hd.mp4" },
+        { content_type: "video/mp4", bitrate: 2176000, url: "https://video.twimg.com/vid/1280x720/mid.mp4" },
+      ],
+      "https://video.twimg.com/fallback.mp4",
+      "compact",
+    );
+    expect(compact.url).toContain("1280x720");
+
+    const post = parseFxTwitterTweet(
+      {
+        id: "123",
+        url: "https://twitter.com/alice/status/123",
+        text: "Hello X",
+        possibly_sensitive: true,
+        community_note: { text: "Readers added context." },
+        author: { name: "Alice", screen_name: "alice", avatar_url: "https://pbs.twimg.com/a_normal.jpg" },
+        media: {
+          photos: [{ url: "https://pbs.twimg.com/media/PIC.jpg?name=medium", width: 2048, height: 1152 }],
+          videos: [
+            {
+              type: "video",
+              url: "https://video.twimg.com/vid/1280x720/mid.mp4",
+              variants: [
+                { content_type: "video/mp4", bitrate: 4000000, url: "https://video.twimg.com/vid/1920x1080/hd.mp4" },
+              ],
+            },
+          ],
+        },
+        likes: 99,
+      },
+      "https://x.com/alice/status/123",
+      "best",
+    );
+    expect(post.isNsfw).toBe(true);
+    expect(post.communityNote).toBe("Readers added context.");
+    expect(post.images[0].url).toContain("name=orig");
+    expect(post.videos[0].url).toContain("1920x1080");
+  });
+
+  it("TikTok: handles hdplay 1080p video and photo slideshows", () => {
+    const vid = parseTikWmResponse(
+      {
+        code: 0,
+        data: {
+          id: "7001",
+          title: "Cool clip",
+          hdplay: "https://tikwm.com/hd.mp4",
+          play: "https://tikwm.com/sd.mp4",
+          duration: 18,
+          author: { unique_id: "creator", nickname: "Creator" },
+          digg_count: 500,
+        },
+      },
+      "https://vt.tiktok.com/abc/",
+      "best",
+    );
+    expect(vid?.videos[0].url).toBe("https://tikwm.com/hd.mp4");
+    expect(vid?.videos[0].fallbackUrl).toBe("https://tikwm.com/sd.mp4");
+
+    const slide = parseTikWmResponse(
+      {
+        code: 0,
+        data: {
+          id: "7002",
+          title: "Photos",
+          images: ["https://p16.tiktokcdn.com/1.jpg", "https://p16.tiktokcdn.com/2.jpg"],
+          author: { unique_id: "creator", nickname: "Creator" },
+        },
+      },
+      "https://www.tiktok.com/@creator/photo/7002",
+      "best",
+    );
+    expect(slide?.images).toHaveLength(2);
+    expect(slide?.videos).toHaveLength(0);
+  });
+
+  it("Bluesky: resolves PDS getBlob MP4 for video posts", async () => {
+    expect(
+      extractPdsEndpoint({
+        service: [{ id: "#atproto_pds", type: "AtprotoPersonalDataServer", serviceEndpoint: "https://pds.example.com/" }],
+      }),
+    ).toBe("https://pds.example.com");
+
+    const post = await parseBlueskyPost(
+      {
+        author: { did: "did:plc:abc123", handle: "alice.bsky.social", displayName: "Alice" },
+        record: {
+          text: "Video post",
+          embed: {
+            $type: "app.bsky.embed.video",
+            video: { ref: { $link: "bafyvidcid" } },
+          },
+        },
+        embed: {
+          $type: "app.bsky.embed.video#view",
+          thumbnail: "https://video.bsky.app/thumb.jpg",
+          aspectRatio: { width: 1920, height: 1080 },
+        },
+        labels: [{ val: "nudity" }],
+      },
+      "https://bsky.app/profile/alice.bsky.social/post/3abc",
+      "alice.bsky.social",
+      "3abc",
+      async () => "https://pds.example.com",
+    );
+    expect(post.isNsfw).toBe(true);
+    expect(post.videos[0].url).toBe(
+      "https://pds.example.com/xrpc/com.atproto.sync.getBlob?did=did%3Aplc%3Aabc123&cid=bafyvidcid",
+    );
+  });
+
+  it("Twitch: picks signed 1080p clip source", () => {
+    const post = parseTwitchGqlResponse(
+      {
+        slug: "EpicClip",
+        title: "Clutch!",
+        durationSeconds: 30,
+        viewCount: 1200,
+        broadcaster: { login: "streamer", displayName: "Streamer" },
+        game: { name: "Valorant" },
+      },
+      {
+        playbackAccessToken: { signature: "sig123", value: '{"clip":"ok"}' },
+        videoQualities: [
+          { quality: "720", frameRate: 60, sourceURL: "https://clips-media-assets2.twitch.tv/720.mp4" },
+          { quality: "1080", frameRate: 60, sourceURL: "https://clips-media-assets2.twitch.tv/1080.mp4" },
+        ],
+      },
+      "https://clips.twitch.tv/EpicClip",
+      "best",
+    );
+    expect(post?.videos[0].url).toContain("1080.mp4?sig=sig123");
+    expect(post?.videos[0].height).toBe(1080);
+  });
+
+  it("Pixiv: extracts multi-page original URLs with Referer, NSFW flag & Ugoira notice", () => {
+    const multi = parsePixivAjaxPayload(
+      {
+        title: "Sunset",
+        description: "Hello<br/>World",
+        userId: "42",
+        userName: "Artist",
+        xRestrict: 1,
+        pageCount: 2,
+        illustType: 0,
+      },
+      [
+        { urls: { original: "https://i.pximg.net/img-original/p0.png" }, width: 2000, height: 3000 },
+        { urls: { original: "https://i.pximg.net/img-original/p1.png" }, width: 2000, height: 3000 },
+      ],
+      "https://www.pixiv.net/artworks/999",
+      "999",
+    );
+    expect(multi.images).toHaveLength(2);
+    expect(multi.images[0].headers?.Referer).toBe("https://www.pixiv.net/");
+    expect(multi.isNsfw).toBe(true);
+    expect(multi.text).toContain("Hello\nWorld");
+
+    const ugoira = parsePixivAjaxPayload(
+      { title: "Anim", illustType: 2, urls: { original: "https://i.pximg.net/u.jpg" } },
+      null,
+      "https://www.pixiv.net/artworks/1000",
+      "1000",
+    );
+    expect(ugoira.notice).toContain("Ugoira");
+  });
+
+  it("Reddit: parses galleries, muxed rxddit video, and rxddit OG fallback", () => {
+    const gal = parseRedditPostData(
+      {
+        id: "abc",
+        subreddit: "art",
+        author: "painter",
+        title: "Gallery",
+        permalink: "/r/art/comments/abc/gallery/",
+        is_gallery: true,
+        gallery_data: { items: [{ media_id: "m1", caption: "First" }] },
+        media_metadata: {
+          m1: { status: "valid", s: { u: "https://i.redd.it/1.jpg?a=1&amp;b=2", x: 1000, y: 800 } },
+        },
+        score: 50,
+      },
+      "https://www.reddit.com/r/art/comments/abc/gallery/",
+    );
+    expect(gal.images[0].url).toBe("https://i.redd.it/1.jpg?a=1&b=2");
+
+    const vid = parseRedditPostData(
+      {
+        id: "vid1",
+        is_video: true,
+        secure_media: { reddit_video: { fallback_url: "https://v.redd.it/vid1/DASH_1080.mp4", height: 1080 } },
+      },
+      "https://redd.it/vid1",
+      "https://rxddit.com/v/vid1.mp4",
+    );
+    expect(vid.videos[0].url).toBe("https://rxddit.com/v/vid1.mp4");
+    expect(vid.videos[0].hasAudio).toBe(true);
+
+    const og = parseRxdditOgHtml(
+      '<meta property="og:title" content="Nice" /><meta property="og:video" content="https://rxddit.com/m.mp4" />',
+      "https://redd.it/vid2",
+      "vid2",
+    );
+    expect(og?.videos[0].url).toBe("https://rxddit.com/m.mp4");
+  });
+
+  it("Instagram: parses embed shortcode_media JSON with video", () => {
+    const html = `
+      <script>window.__additionalDataLoaded('extra', {"gql_data":{"shortcode_media":{"is_video":true,"video_url":"https://scontent.cdninstagram.com/reel.mp4","display_url":"https://scontent.cdninstagram.com/thumb.jpg","dimensions":{"width":1080,"height":1920},"owner":{"username":"iguser","full_name":"IG User"},"edge_media_to_caption":{"edges":[{"node":{"text":"Reel caption"}}]}}});</script>
+    `;
+    const post = parseInstagramEmbedHtml(html, "https://www.instagram.com/reel/XYZ/", "XYZ");
+    expect(post?.videos[0].url).toBe("https://scontent.cdninstagram.com/reel.mp4");
+    expect(post?.authorHandle).toBe("@iguser");
+  });
+
+  it("Facebook: extracts HD MP4 from Reel SSR JSON", () => {
+    const html = `
+      <html><body>
+        <script type="application/json">{"data":{"node_v2":{"post_id":"555","comet_sections":{"content":{"story":{"message":{"text":"FB Reel"},"actors":[{"name":"Page"}],"attachments":[{"styles":{"attachment":{"media":{"__typename":"Video","is_playable":true,"browser_native_hd_url":"https://video.fbcdn.net/hd.mp4","browser_native_sd_url":"https://video.fbcdn.net/sd.mp4"}}}}]}}}}}}</script>
+      </body></html>
+    `;
+    const post = parseFacebookHtml(
+      html,
+      "https://www.facebook.com/reel/555/",
+      "https://www.facebook.com/reel/555/",
+    );
+    expect(post?.videos[0].url).toBe("https://video.fbcdn.net/hd.mp4");
+    expect(post?.videos[0].fallbackUrl).toBe("https://video.fbcdn.net/sd.mp4");
+  });
+
+  it("Threads: picks matching shortcode carousel video & never returns wrong recommended post", () => {
+    const html = `
+      <html><head>
+        <meta property="og:title" content="Target" />
+        <meta property="og:description" content="Fallback body" />
+      </head><body>
+        <script type="application/json">{"thread_items":[{"post":{"code":"WRONG","caption":{"text":"Bad"},"user":{"username":"x"}}}]}</script>
+      </body></html>
+    `;
+    const fallback = parseThreadsHtml(html, "https://www.threads.com/@target/post/WANTED", "WANTED");
+    expect(fallback?.extractor).toBe("threads_opengraph_fallback");
+    expect(fallback?.text).toBe("Fallback body");
+
+    const matchedHtml = `
+      <script type="application/json">{"thread_items":[{"post":{"code":"WANTED","caption":{"text":"Clip"},"user":{"username":"target"},"carousel_media":[{"video_versions":[{"url":"https://scontent.cdninstagram.com/720.mp4","width":720,"height":1280},{"url":"https://scontent.cdninstagram.com/1080.mp4","width":1080,"height":1920}]}]}}]}</script>
+    `;
+    const matched = parseThreadsHtml(matchedHtml, "https://www.threads.com/@target/post/WANTED", "WANTED", "best");
+    expect(matched?.videos[0].url).toBe("https://scontent.cdninstagram.com/1080.mp4");
+  });
+
+  it("Tumblr: extracts NPF images & video", () => {
+    const html = `<script>window['___INITIAL_STATE___'] = {"PeeprRoute":{"initialTimeline":{"objects":[{"objectType":"post","id":"99","blogName":"myblog","content":[{"type":"text","text":"Hi Tumblr"},{"type":"image","media":[{"url":"https://media.tumblr.com/small.jpg","width":400,"height":400},{"url":"https://media.tumblr.com/big.jpg","width":1200,"height":1200}]}]}]}}};</script>`;
+    const post = parseTumblrHtml(html, "https://www.tumblr.com/myblog/99", "https://www.tumblr.com/myblog/99");
+    expect(post?.text).toBe("Hi Tumblr");
+    expect(post?.images[0].url).toBe("https://media.tumblr.com/big.jpg");
+  });
+
+  it("YouTube: returns oEmbed card with maxres thumbnail or Cobalt MP4", () => {
+    const card = parseYouTubeOEmbed(
+      { title: "Demo", author_name: "Channel" },
+      "https://youtu.be/dQw4w9WgXcQ",
+      "dQw4w9WgXcQ",
+      false,
+      null,
+    );
+    expect(card.images[0].url).toContain("maxresdefault.jpg");
+    expect(card.notice).toContain("DASH");
+
+    const withCobalt = parseYouTubeOEmbed(
+      { title: "Demo", author_name: "Channel" },
+      "https://youtube.com/shorts/dQw4w9WgXcQ",
+      "dQw4w9WgXcQ",
+      true,
+      { url: "https://cobalt.example/tunnel.mp4", height: 1080, hasAudio: true },
+    );
+    expect(withCobalt.videos[0].url).toBe("https://cobalt.example/tunnel.mp4");
+    expect(withCobalt.notice).toBeUndefined();
+  });
+});

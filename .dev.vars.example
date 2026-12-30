@@ -1,0 +1,26 @@
+# Copy to .dev.vars for local `npm run dev` and `npm run register`.
+# Never commit .dev.vars or real tokens/cookies.
+
+# Required for Worker runtime & command registration
+DISCORD_APP_ID=your_discord_application_id_here
+DISCORD_PUBLIC_KEY=your_discord_public_key_hex_here
+
+# Required only when running `npm run register` (never needed by the Worker itself)
+DISCORD_BOT_TOKEN=your_discord_bot_token_here
+
+# Recommended: random 32+ char secret for HMAC-signed /m/* media stream proxy URLs
+# If omitted, the Worker derives a key from DISCORD_PUBLIC_KEY with domain separation.
+PROXY_SIGNING_KEY=replace_with_a_long_random_secret_string
+
+# Optional: restrict `npm run register` to one test server for instant command sync
+DEV_GUILD_ID=
+
+# Optional: comma-separated channel/parent IDs to allow /repost in guild channels (empty = all)
+ALLOWED_CHANNEL_IDS=
+
+# Optional: self-hosted Cobalt API base URL (e.g. https://cobalt.example.com) for YouTube 1080p MP4
+COBALT_API_URL=
+
+# Optional: Meta cookies from a burner account to reduce login-wall blocks on CF edge IPs
+FB_COOKIE=
+IG_COOKIE=

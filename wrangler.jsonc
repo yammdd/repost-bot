@@ -1,0 +1,20 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "repost-bot",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-01-01",
+  "observability": {
+    "enabled": true
+  }
+  // Configure secrets with `npx wrangler secret put <NAME>`:
+  //   Required:
+  //     DISCORD_APP_ID      - Application ID from Discord Developer Portal
+  //     DISCORD_PUBLIC_KEY  - Public Key (hex) from Discord Developer Portal
+  //   Recommended:
+  //     PROXY_SIGNING_KEY   - Random secret string for HMAC-signed /m/* media proxy URLs
+  //   Optional:
+  //     ALLOWED_CHANNEL_IDS - Comma-separated guild channel/parent IDs (empty = all)
+  //     COBALT_API_URL      - Self-hosted Cobalt API base URL for YouTube 1080p MP4
+  //     FB_COOKIE           - Optional Facebook cookie header for public login-walled posts
+  //     IG_COOKIE           - Optional Instagram cookie header for login-walled posts
+}

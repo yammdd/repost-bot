@@ -15,14 +15,15 @@
 - 
 
 ## Verification
-- [ ] `python -m compileall -q bot.py cli.py health.py http_utils.py media.py models.py providers tests` passed
-- [ ] `python -m unittest discover -s tests -v` passed locally
-- [ ] Manually tested with `cli.py` or a dev Discord server (required for provider or UI changes)
+- [ ] `npm run typecheck` passed
+- [ ] `npm test` passed locally (offline)
+- [ ] `npx wrangler deploy --dry-run --outdir dist` passed
+- [ ] Manually tested with `npm run inspect` or a dev Discord server (required for provider or UI changes)
 
 ## Security & Standards Checklist
-- [ ] No secrets, `.env`, or local downloads included in the diff
-- [ ] SSRF protection, streaming size limits, Pillow pixel caps, and mention sanitization preserved
-- [ ] All code, comments, UI copy, and docs are plain English with no em-dashes or decorative emojis
+- [ ] Zero runtime npm dependencies added
+- [ ] No secrets, `.dev.vars`, `.env`, or local downloads included in the diff
+- [ ] Ed25519 signature verification, SSRF guards, HMAC proxy allowlist, and mention sanitization preserved
 - [ ] Changes follow `CONTRIBUTING.md` and `CODING_STANDARDS.md`
 
 ## Screenshots (if Discord UI changed)

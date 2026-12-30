@@ -1,5 +1,7 @@
-__pycache__/
-*.py[cod]
-.venv/
-downloads/
+node_modules/
+dist/
+.wrangler/
+.dev.vars
 .env
+downloads/
+*.log

@@ -12,4 +12,4 @@ labels: enhancement
 <!-- Describe the smallest, cleanest change that solves the problem. -->
 
 ## Scope & Trade-offs
-<!-- Does this add new dependencies, permissions, or public endpoints? Keep the scope focused on text and image posts. -->
+<!-- Keep changes compatible with the Cloudflare Workers Free Tier (zero runtime deps, 10 ms CPU/req, 128 MB RAM) for text, HQ images, and 1080p video. -->

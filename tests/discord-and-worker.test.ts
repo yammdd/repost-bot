@@ -1,0 +1,252 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  buildPostPayload,
+  countComponents,
+  MESSAGE_FLAG_IS_COMPONENTS_V2,
+  rewriteAttachmentsToProxy,
+  sumTextDisplayChars,
+} from "../src/discord.js";
+import worker from "../src/index.js";
+import { getProvider } from "../src/providers/index.js";
+import type { Env, PostData } from "../src/types.js";
+
+function bytesToHex(buf: ArrayBuffer): string {
+  return Array.from(new Uint8Array(buf))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+async function signRequest(
+  keyPair: CryptoKeyPair,
+  body: string,
+  timestamp = "1735555555",
+): Promise<Headers> {
+  const sig = await crypto.subtle.sign(
+    { name: "Ed25519" },
+    keyPair.privateKey,
+    new TextEncoder().encode(timestamp + body),
+  );
+  return new Headers({
+    "Content-Type": "application/json",
+    "X-Signature-Ed25519": bytesToHex(sig),
+    "X-Signature-Timestamp": timestamp,
+  });
+}
+
+function makeExecCtx(): { ctx: ExecutionContext; pending: Promise<unknown>[] } {
+  const pending: Promise<unknown>[] = [];
+  const ctx = {
+    waitUntil(p: Promise<unknown>) {
+      pending.push(p);
+    },
+    passThroughOnException() {},
+  } as unknown as ExecutionContext;
+  return { ctx, pending };
+}
+
+describe("Components V2 payload builder", () => {
+  it("enforces all Discord V2 limits, sanitizes mentions, marks NSFW spoiler, and attaches HD Video button", () => {
+    const hugeUrl = `https://x.com/alice/status/${"1".repeat(600)}`;
+    const post: PostData = {
+      platform: "twitter",
+      sourceUrl: "https://x.com/alice/status/123",
+      finalUrl: hugeUrl,
+      permalinkUrl: hugeUrl,
+      authorName: "Bad [Link](https://evil.test)\n@everyone",
+      authorHandle: "@alice",
+      authorUrl: "https://x.com/alice",
+      createdAtUnix: 1735555555,
+      text: "Ping @here! " + "Very long post text. ".repeat(300),
+      communityNote: "Context note with @everyone. ".repeat(50),
+      images: [],
+      videos: [],
+      isNsfw: true,
+      sharedPost: {
+        platform: "twitter",
+        sourceUrl: "https://x.com/bob/status/1",
+        finalUrl: "https://x.com/bob/status/1",
+        authorName: "Bob",
+        text: "Quoted body. ".repeat(150),
+        images: [],
+        videos: [],
+        stats: {},
+        extractor: "fxtwitter_api",
+      },
+      stats: { reactions: 1500, comments: 42, shares: 10, views: 2_500_000 },
+      extractor: "fxtwitter_api",
+    };
+
+    const payload = buildPostPayload(
+      post,
+      {
+        gallery: Array.from({ length: 12 }, (_, i) => ({
+          kind: i === 0 ? "video" : "image",
+          mediaUrl: i === 0 ? "attachment://vid_1.mp4" : `attachment://img_${i}.jpg`,
+          isProxied: false,
+          originalUrl: `https://example.com/${i}`,
+        })),
+        files: [],
+        avatarUrl: "attachment://avatar.jpg",
+        hdVideoLinks: [{ label: "HD Video (1080p)", url: "https://bot.example.workers.dev/m/vid_1.mp4?u=abc" }],
+        totalSourceCount: 12,
+        overflowNote: "-# Showing 10 of 12 media items.",
+        proxyFallbacks: { "attachment://vid_1.mp4": "https://bot.example.workers.dev/m/vid_1.mp4?u=abc" },
+      },
+      { requesterId: "999", spoiler: false, provider: getProvider("twitter") },
+    );
+
+    expect(payload.flags).toBe(MESSAGE_FLAG_IS_COMPONENTS_V2);
+    expect(payload.allowed_mentions).toEqual({ parse: [] });
+    expect("content" in payload).toBe(false);
+    expect("embeds" in payload).toBe(false);
+    expect(countComponents(payload.components)).toBeLessThanOrEqual(40);
+    expect(sumTextDisplayChars(payload.components)).toBeLessThanOrEqual(4000);
+
+    const serialized = JSON.stringify(payload);
+    expect(serialized).not.toContain("@everyone");
+    expect(serialized).not.toContain("@here");
+    expect(serialized).toContain("HD Video (1080p)");
+    expect(serialized).toContain("https://x.com/alice/status/123");
+    expect(serialized).not.toContain(hugeUrl);
+    expect((payload.components[0] as Record<string, unknown>).spoiler).toBe(true);
+
+    const rewritten = rewriteAttachmentsToProxy(payload, {
+      "attachment://vid_1.mp4": "https://bot.example.workers.dev/m/vid_1.mp4?u=abc",
+    });
+    expect(JSON.stringify(rewritten)).not.toContain("attachment://vid_1.mp4");
+    expect(JSON.stringify(rewritten)).toContain("https://bot.example.workers.dev/m/vid_1.mp4?u=abc");
+  });
+});
+
+describe("Cloudflare Worker entrypoint", () => {
+  it("handles /healthz, invalid signature, PING, /supported, /repost validation, and Delete auth", async () => {
+    const keyPair = (await crypto.subtle.generateKey(
+      { name: "Ed25519" },
+      true,
+      ["sign", "verify"],
+    )) as CryptoKeyPair;
+    const pubHex = bytesToHex((await crypto.subtle.exportKey("raw", keyPair.publicKey)) as ArrayBuffer);
+    const env: Env = {
+      DISCORD_APP_ID: "111222333",
+      DISCORD_PUBLIC_KEY: pubHex,
+      PROXY_SIGNING_KEY: "test-signing-key",
+    };
+
+    // GET /healthz
+    const { ctx } = makeExecCtx();
+    const healthResp = await worker.fetch(new Request("https://bot.workers.dev/healthz"), env, ctx);
+    expect(healthResp.status).toBe(200);
+    const health = (await healthResp.json()) as { status: string; platforms: string[] };
+    expect(health.status).toBe("ok");
+    expect(health.platforms).toHaveLength(11);
+
+    // Invalid signature -> 401
+    const badAuth = await worker.fetch(
+      new Request("https://bot.workers.dev/", { method: "POST", body: '{"type":1}' }),
+      env,
+      ctx,
+    );
+    expect(badAuth.status).toBe(401);
+
+    // PING -> PONG
+    const pingBody = JSON.stringify({ type: 1 });
+    const pingResp = await worker.fetch(
+      new Request("https://bot.workers.dev/", {
+        method: "POST",
+        headers: await signRequest(keyPair, pingBody),
+        body: pingBody,
+      }),
+      env,
+      ctx,
+    );
+    expect(await pingResp.json()).toEqual({ type: 1 });
+
+    // /supported -> ephemeral list of 11 platforms
+    const supBody = JSON.stringify({
+      type: 2,
+      application_id: "111222333",
+      token: "tok",
+      data: { name: "supported", type: 1 },
+    });
+    const supResp = await worker.fetch(
+      new Request("https://bot.workers.dev/", {
+        method: "POST",
+        headers: await signRequest(keyPair, supBody),
+        body: supBody,
+      }),
+      env,
+      ctx,
+    );
+    const supJson = (await supResp.json()) as { type: number; data: { content: string; flags: number } };
+    expect(supJson.type).toBe(4);
+    expect(supJson.data.flags).toBe(64);
+    expect(supJson.data.content).toContain("Supported Platforms (11)");
+
+    // /repost unsupported URL -> immediate ephemeral error
+    const badUrlBody = JSON.stringify({
+      type: 2,
+      application_id: "111222333",
+      token: "tok",
+      data: { name: "repost", type: 1, options: [{ name: "url", type: 3, value: "https://example.com/x" }] },
+    });
+    const badUrlResp = await worker.fetch(
+      new Request("https://bot.workers.dev/", {
+        method: "POST",
+        headers: await signRequest(keyPair, badUrlBody),
+        body: badUrlBody,
+      }),
+      env,
+      ctx,
+    );
+    const badUrlJson = (await badUrlResp.json()) as { type: number; data: { flags: number } };
+    expect(badUrlJson.type).toBe(4);
+    expect(badUrlJson.data.flags).toBe(64);
+
+    // Delete button: unauthorized user blocked
+    const denyBody = JSON.stringify({
+      type: 3,
+      application_id: "111222333",
+      token: "tok",
+      member: { user: { id: "stranger" }, permissions: "0" },
+      message: { id: "msg1" },
+      data: { custom_id: "repost:delete:owner1" },
+    });
+    const denyResp = await worker.fetch(
+      new Request("https://bot.workers.dev/", {
+        method: "POST",
+        headers: await signRequest(keyPair, denyBody),
+        body: denyBody,
+      }),
+      env,
+      ctx,
+    );
+    expect(((await denyResp.json()) as { type: number }).type).toBe(4);
+
+    // Delete button: moderator with MANAGE_MESSAGES (8192) allowed
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
+    const { ctx: delCtx, pending } = makeExecCtx();
+    const allowBody = JSON.stringify({
+      type: 3,
+      application_id: "111222333",
+      token: "tok",
+      member: { user: { id: "mod1" }, permissions: "8192" },
+      message: { id: "msg1" },
+      data: { custom_id: "repost:delete:owner1" },
+    });
+    const allowResp = await worker.fetch(
+      new Request("https://bot.workers.dev/", {
+        method: "POST",
+        headers: await signRequest(keyPair, allowBody),
+        body: allowBody,
+      }),
+      env,
+      delCtx,
+    );
+    expect(await allowResp.json()).toEqual({ type: 6 });
+    await Promise.all(pending);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "https://discord.com/api/v10/webhooks/111222333/tok/messages/msg1",
+      { method: "DELETE" },
+    );
+  });
+});
