@@ -189,6 +189,16 @@ function shouldUseJsonResponseFormat(model: string, baseUrl: string): boolean {
   return true;
 }
 
+function isReasoningCapableModel(model: string): boolean {
+  const bare = model.trim().toLowerCase().split("/").pop() ?? "";
+  return (
+    bare.startsWith("gemini-2.5") ||
+    bare.startsWith("gemini-3") ||
+    bare.startsWith("gpt-5") ||
+    /^(?:o1|o3|o4)(?:[-.]|$)/.test(bare)
+  );
+}
+
 function extractErrorDetailFromBody(rawBody: string, apiKey: string): string {
   let extracted = "";
   try {
@@ -321,7 +331,7 @@ export class UnifiedLLMClient {
     } = {},
   ) {
     this.allowLocal = options.allowLocalEndpoints ?? false;
-    this.requestTimeoutMs = (options.requestTimeoutSeconds ?? 25) * 1000;
+    this.requestTimeoutMs = (options.requestTimeoutSeconds ?? 18) * 1000;
     this.smokeTimeoutMs = (options.smokeTestTimeoutSeconds ?? 15) * 1000;
   }
 
@@ -330,13 +340,17 @@ export class UnifiedLLMClient {
     apiKey: string,
     model: string,
     body: Record<string, unknown>,
-    timeoutMs: number,
+    deadlineMs: number,
     maxRetries: number,
   ): Promise<Response> {
     const endpoint = `${baseUrl}/chat/completions`;
     let lastError: LLMError | null = null;
 
     for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      const remainingMs = deadlineMs - Date.now();
+      if (remainingMs < 1_000) {
+        throw lastError ?? new LLMError("err_timeout", "Request timed out.", { model });
+      }
       let response: Response;
       try {
         response = await safeEndpointFetch(
@@ -345,7 +359,7 @@ export class UnifiedLLMClient {
             method: "POST",
             headers: buildAuthHeaders(apiKey),
             body: JSON.stringify(body),
-            signal: AbortSignal.timeout(timeoutMs),
+            signal: AbortSignal.timeout(remainingMs),
           },
           { allowLocal: this.allowLocal },
         );
@@ -353,9 +367,11 @@ export class UnifiedLLMClient {
         lastError = mapNetworkError(err, apiKey, model);
         if (
           attempt < maxRetries &&
+          lastError.code !== "err_timeout" &&
           lastError.code !== "err_ssrf_private" &&
           lastError.code !== "err_ssrf_scheme" &&
-          lastError.code !== "err_ssrf_invalid"
+          lastError.code !== "err_ssrf_invalid" &&
+          deadlineMs - Date.now() >= 3_000
         ) {
           await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
           continue;
@@ -366,7 +382,11 @@ export class UnifiedLLMClient {
       if (response.ok) return response;
 
       const rawText = await response.text();
-      if (isTransientStatus(response.status) && attempt < maxRetries) {
+      if (
+        isTransientStatus(response.status) &&
+        attempt < maxRetries &&
+        deadlineMs - Date.now() >= 3_000
+      ) {
         await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
         continue;
       }
@@ -380,7 +400,7 @@ export class UnifiedLLMClient {
     baseUrl: string,
     apiKey: string,
     initialBody: Record<string, unknown>,
-    timeoutMs: number,
+    deadlineMs: number,
     maxRetries: number,
   ): Promise<{ data: RawCompletionResponse; sentJsonFormat: boolean }> {
     const body = { ...initialBody };
@@ -388,7 +408,7 @@ export class UnifiedLLMClient {
 
     for (let i = 0; i < 4; i += 1) {
       try {
-        const res = await this.postChatRaw(baseUrl, apiKey, model, body, timeoutMs, maxRetries);
+        const res = await this.postChatRaw(baseUrl, apiKey, model, body, deadlineMs, maxRetries);
         return {
           data: (await res.json()) as RawCompletionResponse,
           sentJsonFormat: "response_format" in body,
@@ -400,6 +420,16 @@ export class UnifiedLLMClient {
         const errText = err.detail.toLowerCase();
         let changed = false;
 
+        if (
+          "reasoning_effort" in body &&
+          (errText.includes("reasoning") ||
+            errText.includes("unrecognized") ||
+            errText.includes("unknown") ||
+            errText.includes("extra_forbidden"))
+        ) {
+          delete body.reasoning_effort;
+          changed = true;
+        }
         if (
           "response_format" in body &&
           (errText.includes("response_format") ||
@@ -425,7 +455,7 @@ export class UnifiedLLMClient {
       }
     }
 
-    const res = await this.postChatRaw(baseUrl, apiKey, model, body, timeoutMs, maxRetries);
+    const res = await this.postChatRaw(baseUrl, apiKey, model, body, deadlineMs, maxRetries);
     return {
       data: (await res.json()) as RawCompletionResponse,
       sentJsonFormat: "response_format" in body,
@@ -438,7 +468,11 @@ export class UnifiedLLMClient {
     model: string,
     messages: readonly ChatMessage[],
     maxTokens: number,
+    deadlineMs: number,
   ): Promise<{ content: string; promptTokens: number; completionTokens: number }> {
+    if (deadlineMs - Date.now() < 2_500) {
+      return { content: "", promptTokens: 0, completionTokens: 0 };
+    }
     try {
       const response = await this.postChatRaw(
         baseUrl,
@@ -450,7 +484,7 @@ export class UnifiedLLMClient {
           max_tokens: maxTokens,
           stream: true,
         },
-        this.requestTimeoutMs,
+        deadlineMs,
         0,
       );
       const rawSse = await response.text();
@@ -520,7 +554,7 @@ export class UnifiedLLMClient {
           max_tokens: 8,
           temperature: 0,
         },
-        this.smokeTimeoutMs,
+        Date.now() + this.smokeTimeoutMs,
         0,
       );
       data = smokeOutcome.data;
@@ -593,6 +627,8 @@ export class UnifiedLLMClient {
       maxTokens?: number;
       temperature?: number;
       jsonMode?: boolean;
+      timeoutMs?: number;
+      lowReasoning?: boolean;
     } = {},
   ): Promise<LLMResponse> {
     let normalizedBaseUrl: string;
@@ -608,6 +644,11 @@ export class UnifiedLLMClient {
     const maxTokens = options.maxTokens ?? 1800;
     const temperature = options.temperature ?? 0.2;
     const jsonMode = options.jsonMode ?? true;
+    const effectiveTimeoutMs = Math.max(
+      3_000,
+      Math.min(this.requestTimeoutMs, options.timeoutMs ?? this.requestTimeoutMs),
+    );
+    const deadlineMs = Date.now() + effectiveTimeoutMs;
 
     const initialBody: Record<string, unknown> = {
       model: creds.model,
@@ -620,12 +661,15 @@ export class UnifiedLLMClient {
     if (usedJsonFormat) {
       initialBody.response_format = { type: "json_object" };
     }
+    if (options.lowReasoning && isReasoningCapableModel(creds.model)) {
+      initialBody.reasoning_effort = "low";
+    }
 
     const firstAttempt = await this.callWithParamFallback(
       normalizedBaseUrl,
       creds.apiKey,
       initialBody,
-      this.requestTimeoutMs,
+      deadlineMs,
       1,
     );
     let response = firstAttempt.data;
@@ -634,7 +678,7 @@ export class UnifiedLLMClient {
     let completionTokens = Number(response.usage?.completion_tokens ?? 0) || 0;
 
     // Recovery 1: retry without response_format if the provider returned empty HTTP 200.
-    if (!content.trim() && firstAttempt.sentJsonFormat) {
+    if (!content.trim() && firstAttempt.sentJsonFormat && deadlineMs - Date.now() >= 3_000) {
       const retryAttempt = await this.callWithParamFallback(
         normalizedBaseUrl,
         creds.apiKey,
@@ -643,7 +687,7 @@ export class UnifiedLLMClient {
           messages,
           max_tokens: Math.max(maxTokens, 2400),
         },
-        this.requestTimeoutMs,
+        deadlineMs,
         0,
       );
       response = retryAttempt.data;
@@ -653,13 +697,14 @@ export class UnifiedLLMClient {
     }
 
     // Recovery 2: SSE streaming fallback for proxies returning empty non-streaming bodies.
-    if (!content.trim()) {
+    if (!content.trim() && deadlineMs - Date.now() >= 2_500) {
       const streamed = await this.streamFallback(
         normalizedBaseUrl,
         creds.apiKey,
         creds.model,
         messages,
         Math.max(maxTokens, 2400),
+        deadlineMs,
       );
       if (streamed.content.trim()) {
         content = streamed.content;

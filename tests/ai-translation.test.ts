@@ -450,8 +450,10 @@ describe("UnifiedLLMClient & post translator", () => {
     expect(partial.badge).toBe("Translated from Chinese to Vietnamese");
     expect(partial.post.text).toBe("Hôm nay ban đầu mình thấy một bài đăng về ~~nhạy cảm~~ trên Douban");
     expect(partial.post.text).not.toContain("detectedLanguage");
-    // Verify max_tokens bumped to 4096.
-    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body)).max_tokens).toBe(4096);
+    // Verify max_tokens bumped to 3200 and low reasoning_effort sent for Gemini 2.5 models.
+    const sentReq = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(sentReq.max_tokens).toBe(3200);
+    expect(sentReq.reasoning_effort).toBe("low");
 
     // Next call on same post should NOT hit D1 cache because previous response was partial.
     fetchMock.mockResolvedValueOnce(
@@ -512,6 +514,38 @@ describe("UnifiedLLMClient & post translator", () => {
         store,
       }),
     ).rejects.toThrow(/JSON translation/);
+
+    // 3) Timeout must fail fast without retrying (never burn 2x timeout and exceed Workers 30s limit).
+    const timeoutMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockRejectedValue(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+    await expect(
+      llm.completeChat(creds, [{ role: "user", content: "Hi" }], {
+        timeoutMs: 8_000,
+        lowReasoning: true,
+      }),
+    ).rejects.toMatchObject({ code: "err_timeout" });
+    expect(timeoutMock).toHaveBeenCalledTimes(1);
+
+    // 4) Unsupported reasoning_effort param on a proxy falls back cleanly without failing translation.
+    const fallbackMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ error: { message: "Unrecognized request argument: reasoning_effort" } }),
+          { status: 400 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ choices: [{ message: { content: "OK" } }] }), { status: 200 }),
+      );
+    const fbRes = await llm.completeChat(creds, [{ role: "user", content: "Hi" }], {
+      lowReasoning: true,
+    });
+    expect(fbRes.content).toBe("OK");
+    expect(JSON.parse(String(fallbackMock.mock.calls[1][1]?.body))).not.toHaveProperty(
+      "reasoning_effort",
+    );
   });
 });
 

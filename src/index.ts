@@ -119,6 +119,24 @@ async function resolveActiveTranslator(
   return null;
 }
 
+// Keep background repost work safely below Cloudflare Workers' 30s waitUntil ceiling
+// so Discord always receives the final message or fallback notice instead of hanging.
+const WORKER_WORK_BUDGET_MS = 22_000;
+
+async function withHardTimeout<T>(promise: Promise<T>, timeoutMs: number, onTimeout: () => T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(onTimeout()), Math.max(100, timeoutMs));
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 async function processRepost(
   interaction: DiscordInteraction,
   link: MatchedLink,
@@ -126,6 +144,8 @@ async function processRepost(
   origin: string,
   translation: { enabled: boolean; targetLangCode?: string } = { enabled: false },
 ): Promise<void> {
+  const startedAt = Date.now();
+  const workDeadlineMs = startedAt + WORKER_WORK_BUDGET_MS;
   const appId = interaction.application_id || env.DISCORD_APP_ID;
   const token = interaction.token;
   const requesterId = interaction.member?.user?.id ?? interaction.user?.id ?? "0";
@@ -177,41 +197,59 @@ async function processRepost(
     let postToRender: PostData = rawPost;
     let translationBadge: string | undefined;
 
-    const mediaPromise = preparePostMedia(rawPost, ctx, { spoiler: link.spoiler });
+    const remainingWorkMs = Math.max(4_000, workDeadlineMs - Date.now());
+    const mediaPromise = preparePostMedia(rawPost, ctx, {
+      spoiler: link.spoiler,
+      deadlineMs: workDeadlineMs,
+    });
     const translatePromise = activeTranslator
-      ? (async () => {
-          const defaultLang = getDefaultTargetLanguage(env);
-          const langCode =
-            translation.targetLangCode && isSupportedLanguage(translation.targetLangCode)
-              ? translation.targetLangCode
-              : await activeTranslator.store.getTargetLanguage(
-                  activeTranslator.scopeId,
-                  defaultLang,
-                );
-          const targetLang = getLanguageSpec(langCode, defaultLang);
-          return await translatePostContent({
-            post: rawPost,
-            scopeId: activeTranslator.scopeId,
-            creds: activeTranslator.creds,
-            targetLang,
-            llm: createLlmClient(env),
-            store: activeTranslator.store,
-            cacheTtlSeconds: parseCacheTtlSeconds(env.TRANSLATION_CACHE_TTL_SECONDS),
-          });
-        })().catch((err: unknown) => {
-          const reason =
-            err instanceof LLMError
-              ? redactSecrets(formatLlmError(err), [activeTranslator.creds.apiKey])
-              : redactSecrets(err instanceof Error ? err.message : "Translation failed.", [
-                  activeTranslator.creds.apiKey,
-                ]);
-          return {
-            post: appendNotice(rawPost, `Translation skipped: ${reason.slice(0, 140)}`),
+      ? withHardTimeout(
+          (async () => {
+            const defaultLang = getDefaultTargetLanguage(env);
+            const langCode =
+              translation.targetLangCode && isSupportedLanguage(translation.targetLangCode)
+                ? translation.targetLangCode
+                : await activeTranslator.store.getTargetLanguage(
+                    activeTranslator.scopeId,
+                    defaultLang,
+                  );
+            const targetLang = getLanguageSpec(langCode, defaultLang);
+            const translateBudgetMs = Math.max(4_000, workDeadlineMs - Date.now() - 500);
+            return await translatePostContent({
+              post: rawPost,
+              scopeId: activeTranslator.scopeId,
+              creds: activeTranslator.creds,
+              targetLang,
+              llm: createLlmClient(env),
+              store: activeTranslator.store,
+              cacheTtlSeconds: parseCacheTtlSeconds(env.TRANSLATION_CACHE_TTL_SECONDS),
+              timeoutMs: translateBudgetMs,
+            });
+          })().catch((err: unknown) => {
+            const reason =
+              err instanceof LLMError
+                ? redactSecrets(formatLlmError(err), [activeTranslator.creds.apiKey])
+                : redactSecrets(err instanceof Error ? err.message : "Translation failed.", [
+                    activeTranslator.creds.apiKey,
+                  ]);
+            return {
+              post: appendNotice(rawPost, `Translation skipped: ${reason.slice(0, 140)}`),
+              translated: false,
+              badge: undefined,
+              notice: undefined,
+            };
+          }),
+          remainingWorkMs,
+          () => ({
+            post: appendNotice(
+              rawPost,
+              "Translation skipped: Endpoint timed out. Try a faster model via `/model` or retry shortly.",
+            ),
             translated: false,
             badge: undefined,
             notice: undefined,
-          };
-        })
+          }),
+        )
       : null;
 
     const [media, trResult] = await Promise.all([mediaPromise, translatePromise]);

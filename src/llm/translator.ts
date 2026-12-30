@@ -11,7 +11,7 @@ const TRANSLATION_PROMPT_VERSION = "v3-strike";
 const MAX_TEXT_CHARS = 3500;
 const MAX_SHARED_TEXT_CHARS = 1200;
 const MAX_COMMUNITY_NOTE_CHARS = 800;
-const TRANSLATION_MAX_TOKENS = 4096;
+const TRANSLATION_MAX_TOKENS = 3200;
 
 export interface TranslationResult {
   readonly post: PostData;
@@ -356,8 +356,9 @@ export async function translatePostContent(params: {
   llm: UnifiedLLMClient;
   store?: D1Store;
   cacheTtlSeconds?: number;
+  timeoutMs?: number;
 }): Promise<TranslationResult> {
-  const { post, scopeId, creds, targetLang, llm, store, cacheTtlSeconds = 3600 } = params;
+  const { post, scopeId, creds, targetLang, llm, store, cacheTtlSeconds = 3600, timeoutMs } = params;
 
   const sourceFields: SourceFields = {
     ...(capField(post.text, MAX_TEXT_CHARS) ? { text: capField(post.text, MAX_TEXT_CHARS) } : {}),
@@ -416,6 +417,8 @@ export async function translatePostContent(params: {
     maxTokens: TRANSLATION_MAX_TOKENS,
     temperature: 0.2,
     jsonMode: true,
+    timeoutMs,
+    lowReasoning: true,
   });
 
   const parsed = parseTranslationResponse(completion.content, sourceFields);

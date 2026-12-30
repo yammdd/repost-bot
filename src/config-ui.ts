@@ -78,8 +78,8 @@ function parsePositiveInt(raw: string | undefined, fallback: number, min: number
 export function createLlmClient(env: Env): UnifiedLLMClient {
   return new UnifiedLLMClient({
     allowLocalEndpoints: (env.ALLOW_LOCAL_ENDPOINTS ?? "").trim().toLowerCase() === "true",
-    requestTimeoutSeconds: parsePositiveInt(env.LLM_REQUEST_TIMEOUT_SECONDS, 25, 5, 60),
-    smokeTestTimeoutSeconds: parsePositiveInt(env.SMOKE_TEST_TIMEOUT_SECONDS, 15, 5, 30),
+    requestTimeoutSeconds: parsePositiveInt(env.LLM_REQUEST_TIMEOUT_SECONDS, 18, 5, 24),
+    smokeTestTimeoutSeconds: parsePositiveInt(env.SMOKE_TEST_TIMEOUT_SECONDS, 15, 5, 24),
   });
 }
 

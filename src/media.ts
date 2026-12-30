@@ -223,7 +223,7 @@ function prioritizeDashVariants(
 export async function preparePostMedia(
   post: PostData,
   ctx: FetchContext,
-  options: { attachmentSizeLimit?: number; spoiler?: boolean } = {},
+  options: { attachmentSizeLimit?: number; spoiler?: boolean; deadlineMs?: number } = {},
 ): Promise<PreparedMedia> {
   const { images, videos, totalCount } = pickMediaSource(post);
   const serverLimit = options.attachmentSizeLimit ?? MAX_TOTAL_ATTACHMENT_BYTES + 1_000_000;
@@ -233,6 +233,10 @@ export async function preparePostMedia(
   );
   const singleCap = Math.min(MAX_SINGLE_FILE_BYTES, budgetBytes);
   const secret = await resolveProxySecret(ctx.env);
+  const capTimeout = (defaultMs: number): number => {
+    if (!options.deadlineMs) return defaultMs;
+    return Math.min(defaultMs, options.deadlineMs - Date.now());
+  };
 
   const files: UploadedFile[] = [];
   const gallery: GalleryEntry[] = [];
@@ -271,25 +275,32 @@ export async function preparePostMedia(
         if (!isSafePublicUrl(videoUrl)) return "failed";
         const probeCap = Math.min(singleCap, remaining);
         if (probeCap < 100_000) return "too_large";
+        if (capTimeout(18_000) < 2_000) return "timeout";
 
         // Fast HEAD probe avoids downloading huge 1080p/4K videos into Worker memory
-        try {
-          const head = await safeHead(videoUrl, reqHeaders, 5_000);
-          if (head.status >= 200 && head.status < 300 && head.contentLength !== null) {
-            if (head.contentLength > probeCap) {
-              return "too_large";
+        const headTimeout = capTimeout(5_000);
+        if (headTimeout >= 1_500) {
+          try {
+            const head = await safeHead(videoUrl, reqHeaders, headTimeout);
+            if (head.status >= 200 && head.status < 300 && head.contentLength !== null) {
+              if (head.contentLength > probeCap) {
+                return "too_large";
+              }
             }
+          } catch (err) {
+            if (err instanceof CrawlError && err.reason === "too_large") return "too_large";
+            // Ignore HEAD failures (many CDNs reject HEAD); proceed to streaming GET with hard cap
           }
-        } catch (err) {
-          if (err instanceof CrawlError && err.reason === "too_large") return "too_large";
-          // Ignore HEAD failures (many CDNs reject HEAD); proceed to streaming GET with hard cap
         }
+
+        const getTimeout = capTimeout(18_000);
+        if (getTimeout < 2_000) return "timeout";
 
         try {
           const resp = await safeFetch(videoUrl, {
             headers: reqHeaders,
             maxBytes: probeCap,
-            timeoutMs: 18_000,
+            timeoutMs: getTimeout,
           });
           if (resp.status !== 200 || resp.bytes.byteLength === 0) return "failed";
           const fmt = detectVideoFormat(resp.bytes);
@@ -330,13 +341,15 @@ export async function preparePostMedia(
         if (!v.audioUrl || !isSafePublicUrl(v.audioUrl)) return "failed";
         const probeCap = Math.min(singleCap, remaining);
         if (probeCap < 300_000) return "failed";
+        const audioTimeout = capTimeout(12_000);
+        if (audioTimeout < 2_500) return "failed";
 
         let audioBytes: Uint8Array;
         try {
           const audioResp = await safeFetch(v.audioUrl, {
             headers: reqHeaders,
             maxBytes: Math.min(4 * 1024 * 1024, probeCap - 200_000),
-            timeoutMs: 12_000,
+            timeoutMs: audioTimeout,
           });
           if (audioResp.status !== 200 || !detectVideoFormat(audioResp.bytes)) return "failed";
           audioBytes = audioResp.bytes;
@@ -364,8 +377,10 @@ export async function preparePostMedia(
         );
 
         for (const cand of candidates) {
+          const headTimeout = capTimeout(5_000);
+          if (headTimeout < 2_000) break;
           try {
-            const head = await safeHead(cand.url, reqHeaders, 5_000);
+            const head = await safeHead(cand.url, reqHeaders, headTimeout);
             if (head.status >= 200 && head.status < 300 && head.contentLength !== null) {
               if (head.contentLength > videoCapMax) continue;
             }
@@ -373,11 +388,13 @@ export async function preparePostMedia(
             if (err instanceof CrawlError && err.reason === "too_large") continue;
           }
 
+          const vidTimeout = capTimeout(18_000);
+          if (vidTimeout < 2_000) break;
           try {
             const vidResp = await safeFetch(cand.url, {
               headers: reqHeaders,
               maxBytes: videoCapMax,
-              timeoutMs: 18_000,
+              timeoutMs: vidTimeout,
             });
             if (vidResp.status !== 200 || vidResp.bytes.byteLength === 0) continue;
             if (!detectVideoFormat(vidResp.bytes)) continue;
@@ -476,12 +493,13 @@ export async function preparePostMedia(
     const imgCap = Math.min(singleCap, remaining);
     let attached = false;
 
-    if (imgCap >= 10_000 && files.length < MAX_GALLERY_ITEMS) {
+    const imgTimeout = capTimeout(12_000);
+    if (imgCap >= 10_000 && files.length < MAX_GALLERY_ITEMS && imgTimeout >= 1_500) {
       try {
         const resp = await safeFetch(img.url, {
           headers: reqHeaders,
           maxBytes: imgCap,
-          timeoutMs: 12_000,
+          timeoutMs: imgTimeout,
         });
         const ctype = (resp.headers.get("content-type") ?? "").toLowerCase();
         if (resp.status === 200 && resp.bytes.byteLength > 0 && !ctype.includes("text/html")) {
@@ -535,14 +553,15 @@ export async function preparePostMedia(
   if (post.authorAvatar && isSafePublicUrl(post.authorAvatar)) {
     const remaining = budgetBytes - usedBytes;
     const isPixivAvatar = post.authorAvatar.includes("pximg.net");
-    if (files.length < MAX_GALLERY_ITEMS && remaining > 50_000) {
+    const avatarTimeout = capTimeout(6_000);
+    if (files.length < MAX_GALLERY_ITEMS && remaining > 50_000 && avatarTimeout >= 1_500) {
       try {
         const resp = await safeFetch(post.authorAvatar, {
           headers: isPixivAvatar
             ? { ...IMAGE_HEADERS, Referer: "https://www.pixiv.net/" }
             : IMAGE_HEADERS,
           maxBytes: Math.min(MAX_AVATAR_BYTES, remaining),
-          timeoutMs: 6_000,
+          timeoutMs: avatarTimeout,
         });
         if (resp.status === 200 && resp.bytes.byteLength > 0) {
           const fmt = detectImageFormat(resp.bytes);
