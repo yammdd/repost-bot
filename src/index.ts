@@ -1,6 +1,15 @@
 /** Cloudflare Workers entrypoint: Discord HTTP Interactions + HMAC-signed /m/* media proxy. */
 
 import {
+  AI_COMMAND_NAMES,
+  checkAiStorageReady,
+  createLlmClient,
+  getDefaultTargetLanguage,
+  handleAiCommand,
+  handleAiComponent,
+  handleAiModalSubmit,
+} from "./config-ui.js";
+import {
   buildPostPayload,
   canUserDeletePost,
   DELETE_CUSTOM_ID_PREFIX,
@@ -8,6 +17,7 @@ import {
   editOriginalInteraction,
   INTERACTION_APPLICATION_COMMAND,
   INTERACTION_MESSAGE_COMPONENT,
+  INTERACTION_MODAL_SUBMIT,
   INTERACTION_PING,
   MESSAGE_FLAG_EPHEMERAL,
   RESPONSE_CHANNEL_MESSAGE,
@@ -18,6 +28,9 @@ import {
   verifyDiscordSignature,
   type DiscordInteraction,
 } from "./discord.js";
+import { formatLlmError, LLMError } from "./llm/client.js";
+import { getLanguageSpec, isSupportedLanguage } from "./llm/languages.js";
+import { translatePostContent } from "./llm/translator.js";
 import { preparePostMedia } from "./media.js";
 import {
   extractFirstSupportedLink,
@@ -28,7 +41,11 @@ import {
   resolveLink,
 } from "./providers/index.js";
 import { handleMediaProxy } from "./proxy.js";
-import { CrawlError, type Env, type MatchedLink, type QualityMode } from "./types.js";
+import { resolveTranslationScopes } from "./security/permissions.js";
+import { redactSecrets } from "./security/redactor.js";
+import { D1KeyVault, type ScopeLLMConfig } from "./security/vault.js";
+import { D1Store } from "./storage/d1-store.js";
+import { CrawlError, type Env, type MatchedLink, type PostData, type QualityMode } from "./types.js";
 
 const ERROR_MESSAGES: Record<string, string> = {
   invalid_url: "Provide a valid public http:// or https:// post URL.",
@@ -68,27 +85,87 @@ function ephemeralResponse(content: string): Response {
   });
 }
 
+function parseCacheTtlSeconds(raw: string | undefined): number {
+  const n = Number.parseInt(raw ?? "", 10);
+  if (!Number.isFinite(n)) return 3600;
+  return Math.max(60, Math.min(86_400, n));
+}
+
+function appendNotice(post: PostData, extraNotice: string): PostData {
+  return {
+    ...post,
+    notice: post.notice ? `${post.notice}\n${extraNotice}` : extraNotice,
+  };
+}
+
+async function resolveActiveTranslator(
+  interaction: DiscordInteraction,
+  env: Env,
+): Promise<{
+  scopeId: string;
+  creds: ScopeLLMConfig;
+  store: D1Store;
+} | null> {
+  const storage = checkAiStorageReady(env);
+  if (!storage.ok) return null;
+  const vault = new D1KeyVault(storage.db, storage.masterKey);
+  const store = new D1Store(storage.db);
+  for (const scopeId of resolveTranslationScopes(interaction)) {
+    const creds = await vault.getRuntimeCredentials(scopeId);
+    if (creds) {
+      return { scopeId, creds, store };
+    }
+  }
+  return null;
+}
+
 async function processRepost(
   interaction: DiscordInteraction,
   link: MatchedLink,
   quality: QualityMode,
   env: Env,
   origin: string,
+  translation: { enabled: boolean; targetLangCode?: string } = { enabled: false },
 ): Promise<void> {
   const appId = interaction.application_id || env.DISCORD_APP_ID;
   const token = interaction.token;
   const requesterId = interaction.member?.user?.id ?? interaction.user?.id ?? "0";
 
   try {
+    let activeTranslator: Awaited<ReturnType<typeof resolveActiveTranslator>> = null;
+    if (translation.enabled) {
+      try {
+        activeTranslator = await resolveActiveTranslator(interaction, env);
+      } catch (err) {
+        const safeErr = redactSecrets(err instanceof Error ? err.message : "Vault error", [
+          env.VAULT_MASTER_KEY ?? "",
+        ]);
+        await sendEphemeralErrorAfterDefer(
+          appId,
+          token,
+          `Could not unlock AI translation vault: ${safeErr.slice(0, 180)}`,
+        );
+        return;
+      }
+      if (!activeTranslator) {
+        await sendEphemeralErrorAfterDefer(
+          appId,
+          token,
+          "No AI API key configured for this server or your account yet. Run `/config` (server admins) or `/config scope:Personal` to set one up.",
+        );
+        return;
+      }
+    }
+
     const ctx = { env, quality, origin };
-    const post = await fetchPost(link, ctx);
+    const rawPost = await fetchPost(link, ctx);
 
     if (
-      !post.text &&
-      post.images.length === 0 &&
-      post.videos.length === 0 &&
-      !post.sharedPost &&
-      !post.externalLink
+      !rawPost.text &&
+      rawPost.images.length === 0 &&
+      rawPost.videos.length === 0 &&
+      !rawPost.sharedPost &&
+      !rawPost.externalLink
     ) {
       await sendEphemeralErrorAfterDefer(
         appId,
@@ -98,11 +175,59 @@ async function processRepost(
       return;
     }
 
-    const media = await preparePostMedia(post, ctx, { spoiler: link.spoiler });
-    const payload = buildPostPayload(post, media, {
+    let postToRender: PostData = rawPost;
+    let translationBadge: string | undefined;
+
+    const mediaPromise = preparePostMedia(rawPost, ctx, { spoiler: link.spoiler });
+    const translatePromise = activeTranslator
+      ? (async () => {
+          const defaultLang = getDefaultTargetLanguage(env);
+          const langCode =
+            translation.targetLangCode && isSupportedLanguage(translation.targetLangCode)
+              ? translation.targetLangCode
+              : await activeTranslator.store.getTargetLanguage(
+                  activeTranslator.scopeId,
+                  defaultLang,
+                );
+          const targetLang = getLanguageSpec(langCode, defaultLang);
+          return await translatePostContent({
+            post: rawPost,
+            scopeId: activeTranslator.scopeId,
+            creds: activeTranslator.creds,
+            targetLang,
+            llm: createLlmClient(env),
+            store: activeTranslator.store,
+            cacheTtlSeconds: parseCacheTtlSeconds(env.TRANSLATION_CACHE_TTL_SECONDS),
+          });
+        })().catch((err: unknown) => {
+          const reason =
+            err instanceof LLMError
+              ? redactSecrets(formatLlmError(err), [activeTranslator.creds.apiKey])
+              : redactSecrets(err instanceof Error ? err.message : "Translation failed.", [
+                  activeTranslator.creds.apiKey,
+                ]);
+          return {
+            post: appendNotice(rawPost, `Translation skipped: ${reason.slice(0, 140)}`),
+            translated: false,
+            badge: undefined,
+            notice: undefined,
+          };
+        })
+      : null;
+
+    const [media, trResult] = await Promise.all([mediaPromise, translatePromise]);
+    if (trResult) {
+      postToRender = trResult.notice
+        ? appendNotice(trResult.post, trResult.notice)
+        : trResult.post;
+      translationBadge = trResult.badge;
+    }
+
+    const payload = buildPostPayload(postToRender, media, {
       requesterId,
       spoiler: link.spoiler,
-      provider: getProvider(post.platform),
+      provider: getProvider(postToRender.platform),
+      translationBadge,
     });
 
     const resp = await editOriginalInteraction(
@@ -139,17 +264,21 @@ async function processRepost(
   }
 }
 
-function handleCommand(
+async function handleCommand(
   interaction: DiscordInteraction,
   env: Env,
   origin: string,
   ctx: ExecutionContext,
-): Response {
+): Promise<Response> {
   const data = interaction.data;
   if (!data?.name) return ephemeralResponse("Invalid command payload.");
 
   if (data.name === "supported") {
     return ephemeralResponse(formatSupportedPlatformsMessage());
+  }
+
+  if (AI_COMMAND_NAMES.has(data.name)) {
+    return await handleAiCommand(interaction, env, ctx);
   }
 
   if (!isChannelAllowed(interaction, env)) {
@@ -177,6 +306,14 @@ function handleCommand(
     const spoiler = Boolean(opts.find((o) => o.name === "spoiler")?.value ?? false);
     const qualityRaw = String(opts.find((o) => o.name === "quality")?.value ?? "best");
     const quality: QualityMode = qualityRaw === "compact" ? "compact" : "best";
+    const translateOpt = opts.find((o) => o.name === "translate")?.value;
+    const targetLangRaw = opts.find((o) => o.name === "target_lang")?.value;
+    const targetLangCode =
+      typeof targetLangRaw === "string" && targetLangRaw.trim()
+        ? targetLangRaw.trim()
+        : undefined;
+    const wantsTranslate =
+      translateOpt === true || (translateOpt === undefined && Boolean(targetLangCode));
 
     const { link, reason } = resolveLink(rawUrl, spoiler);
     if (!link) {
@@ -185,19 +322,34 @@ function handleCommand(
       );
     }
 
-    ctx.waitUntil(processRepost(interaction, link, quality, env, origin));
+    if (wantsTranslate) {
+      const storage = checkAiStorageReady(env);
+      if (!storage.ok) {
+        return ephemeralResponse(storage.message);
+      }
+    }
+
+    ctx.waitUntil(
+      processRepost(interaction, link, quality, env, origin, {
+        enabled: wantsTranslate,
+        targetLangCode,
+      }),
+    );
     return Response.json({ type: RESPONSE_DEFERRED_CHANNEL_MESSAGE });
   }
 
   return ephemeralResponse("Unknown command.");
 }
 
-function handleComponent(
+async function handleComponent(
   interaction: DiscordInteraction,
   env: Env,
   ctx: ExecutionContext,
-): Response {
+): Promise<Response> {
   const customId = interaction.data?.custom_id ?? "";
+  if (customId.startsWith("cfg:") || customId.startsWith("mdl:")) {
+    return await handleAiComponent(interaction, env, ctx);
+  }
   if (!customId.startsWith(DELETE_CUSTOM_ID_PREFIX)) {
     return ephemeralResponse("Unknown button action.");
   }
@@ -227,6 +379,7 @@ export default {
         status: "ok",
         runtime: "cloudflare-workers",
         platforms: PROVIDERS.map((p) => p.name),
+        translationEnabled: checkAiStorageReady(env).ok,
       });
     }
 
@@ -262,10 +415,13 @@ export default {
         return Response.json({ type: RESPONSE_PONG });
       }
       if (interaction.type === INTERACTION_APPLICATION_COMMAND) {
-        return handleCommand(interaction, env, reqUrl.origin, ctx);
+        return await handleCommand(interaction, env, reqUrl.origin, ctx);
       }
       if (interaction.type === INTERACTION_MESSAGE_COMPONENT) {
-        return handleComponent(interaction, env, ctx);
+        return await handleComponent(interaction, env, ctx);
+      }
+      if (interaction.type === INTERACTION_MODAL_SUBMIT) {
+        return await handleAiModalSubmit(interaction, env, ctx);
       }
 
       return ephemeralResponse("Unsupported interaction type.");

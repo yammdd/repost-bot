@@ -10,7 +10,9 @@
     "register": "tsx src/scripts/register-commands.ts",
     "inspect": "tsx src/scripts/inspect.ts",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "db:migrate:local": "wrangler d1 migrations apply DB --local",
+    "db:migrate:remote": "wrangler d1 migrations apply DB --remote"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20250501.0",

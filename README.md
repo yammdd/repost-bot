@@ -20,7 +20,8 @@
 ## Features
 
 - **100% Free (\$0/month) Serverless Hosting:** Runs on the Cloudflare Workers Free Tier (`100,000 req/day`, `10 ms CPU/req`, `128 MB RAM`, no credit card required) with **zero runtime npm dependencies**.
-- **Works in Servers & DMs (User Install):** Configured with `integration_types: [0, 1]` and `contexts: [0, 1, 2]`. Use `/repost`, `/supported`, or right-click/long-press any message -> **Apps -> Repost**.
+- **Works in Servers & DMs (User Install):** Configured with `integration_types: [0, 1]` and `contexts: [0, 1, 2]`. Slash commands work in servers, bot DMs, and group DMs.
+- **Optional BYOK AI Post Translation:** Pass `translate:True` (and optional `target_lang`) on `/repost` to translate post text only (including quoted posts and Community Notes) into **English** by default (13 languages supported). API keys are write-only, validated via a live smoke test, and encrypted in Cloudflare D1 with AES-256-GCM + HKDF-SHA256.
 - **Dual-Mode 1080p Video & HQ Image Delivery:**
   - **Images & Clips `<= 18 MiB` total (`<= 15 MiB` single):** Uploaded raw (no recompression) as permanent Discord attachments inside a Components V2 `MediaGallery`.
   - **Heavy 1080p Videos (`> 18 MiB`):** Streamed zero-copy through an **HMAC-SHA256 signed Worker proxy** (`/m/*`) with HTTP `Range` (`206 Partial Content`) forwarding, CDN host allowlisting, and an `HD Video` Link Button fallback.
@@ -32,9 +33,13 @@
 
 | Command | Type | Description |
 | :--- | :--- | :--- |
-| `/repost` | Slash Command | `url` *(required)*, `spoiler` *(optional)*, `quality` (`best` = 1080p/orig, `compact` = `<=720p`) |
-| `Repost` | Message Context Menu | Right-click or long-press any message to extract and repost its first supported link |
+| `/repost` | Slash Command | `url` *(required)*, `spoiler` *(optional)*, `quality` (`best`/`compact`), `translate` *(optional)*, `target_lang` *(optional)* |
 | `/supported` | Slash Command | Ephemeral summary of all 11 supported platforms and usage tips |
+| `/config` | Slash Command | Save your OpenAI-compatible AI API key, endpoint, and model privately (`scope`: Server or Personal) |
+| `/model` | Slash Command | Switch the active AI model without re-entering your API key (smoke-tested before saving) |
+| `/language` | Slash Command | Set the default translation target language (default: **English**) |
+| `/status` | Slash Command | Show AI translation configuration status (never exposes keys or endpoint URLs) |
+| `/reset_config` | Slash Command | Clear saved AI credentials and cached translations for the selected scope |
 
 ---
 
@@ -94,6 +99,7 @@ npm run deploy
 ```
 
 Optional secrets (only if needed):
+- `VAULT_MASTER_KEY`: fixed random 32+ char string (required alongside D1 binding `DB` for optional BYOK AI translation; never change after users/servers run `/config`).
 - `ALLOWED_CHANNEL_IDS`: comma-separated guild channel/parent IDs (DMs stay enabled).
 - `COBALT_API_URL`: self-hosted Cobalt API base URL for YouTube 1080p MP4.
 - `FB_COOKIE` / `IG_COOKIE`: optional cookies from a burner account.

@@ -11,18 +11,23 @@ export const MESSAGE_FLAG_EPHEMERAL = 1 << 6; // 64
 export const MESSAGE_FLAG_IS_COMPONENTS_V2 = 1 << 15; // 32768
 
 // Discord permission bits
+export const PERMISSION_ADMINISTRATOR = 1n << 3n; // 8n
+export const PERMISSION_MANAGE_GUILD = 1n << 5n; // 32n
 export const PERMISSION_MANAGE_MESSAGES = 1n << 13n; // 8192n
 
 // Discord interaction types
 export const INTERACTION_PING = 1;
 export const INTERACTION_APPLICATION_COMMAND = 2;
 export const INTERACTION_MESSAGE_COMPONENT = 3;
+export const INTERACTION_MODAL_SUBMIT = 5;
 
 // Discord interaction response types
 export const RESPONSE_PONG = 1;
 export const RESPONSE_CHANNEL_MESSAGE = 4;
 export const RESPONSE_DEFERRED_CHANNEL_MESSAGE = 5;
 export const RESPONSE_DEFERRED_UPDATE_MESSAGE = 6;
+export const RESPONSE_UPDATE_MESSAGE = 7;
+export const RESPONSE_MODAL = 9;
 
 // Discord Components V2 types
 export const COMPONENT_ACTION_ROW = 1;
@@ -63,7 +68,12 @@ export interface DiscordInteraction {
     type?: number;
     custom_id?: string;
     target_id?: string;
+    values?: string[];
     options?: Array<{ name: string; type: number; value?: string | boolean | number }>;
+    components?: Array<{
+      type: number;
+      components?: Array<{ type: number; custom_id?: string; value?: string }>;
+    }>;
     resolved?: {
       messages?: Record<string, { id: string; content?: string }>;
     };
@@ -224,6 +234,7 @@ export function buildPostPayload(
     requesterId: string;
     spoiler: boolean;
     provider?: PlatformProvider;
+    translationBadge?: string;
   },
 ): ComponentsV2Payload {
   const effectiveSpoiler = options.spoiler || Boolean(post.isNsfw);
@@ -250,6 +261,7 @@ export function buildPostPayload(
 
   const statsLine = formatStatsLine(post);
   const footerMetaParts = [label];
+  if (options.translationBadge) footerMetaParts.push(sanitizeText(options.translationBadge));
   if (post.isNsfw) footerMetaParts.push("Sensitive");
   if (post.createdAtUnix) footerMetaParts.push(`<t:${post.createdAtUnix}:R>`);
   const footerLines: string[] = [];
@@ -492,6 +504,21 @@ export async function editOriginalInteraction(
   }
 
   return resp;
+}
+
+export async function patchOriginalMessage(
+  appId: string,
+  token: string,
+  body: Record<string, unknown>,
+): Promise<Response> {
+  return await fetch(`${DISCORD_API_BASE}/webhooks/${appId}/${token}/messages/@original`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ...body,
+      allowed_mentions: { parse: [] },
+    }),
+  });
 }
 
 export async function sendEphemeralErrorAfterDefer(

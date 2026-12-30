@@ -8,6 +8,13 @@ export interface Env {
   COBALT_API_URL?: string;
   FB_COOKIE?: string;
   IG_COOKIE?: string;
+  DB?: D1Database;
+  VAULT_MASTER_KEY?: string;
+  DEFAULT_TARGET_LANGUAGE?: string;
+  LLM_REQUEST_TIMEOUT_SECONDS?: string;
+  SMOKE_TEST_TIMEOUT_SECONDS?: string;
+  TRANSLATION_CACHE_TTL_SECONDS?: string;
+  ALLOW_LOCAL_ENDPOINTS?: string;
 }
 
 export type QualityMode = "best" | "compact";

@@ -20,7 +20,8 @@ These standards keep `repost-bot` fast, secure, dependency-free, and reliable on
 2. **SSRF protection on all outbound fetches:** Use `safeFetch`/`safeHead` (hop-by-hop redirect validation against private/loopback/link-local/CGNAT/ULA/reserved IPs + streaming byte cap + timeout).
 3. **Signed media proxy allowlist:** `/m/*` requests must pass constant-time HMAC-SHA256 verification, expiration check, SSRF guard, and CDN host allowlist (`isAllowedProxyUrl`).
 4. **Safe Discord output:** Set `allowed_mentions: { parse: [] }`, neutralize `@everyone`/`@here`, escape Markdown link labels, auto-spoiler NSFW posts, and stay strictly inside Components V2 limits (`<= 3900` text chars, `<= 40` components, `<= 10` gallery items, `<= 512` button URL chars).
-5. **No secrets in git:** Never commit `.dev.vars`, `.env`, tokens, signing keys, or cookies.
+5. **BYOK AI translation safety:** Encrypt API keys and endpoint URLs with AES-256-GCM + HKDF-SHA256 and per-scope AAD (`src/security/vault.ts`), validate endpoints with `validateEndpointUrl`/`safeEndpointFetch` (`src/security/ssrf.ts`), redact secrets before logging or replying (`src/security/redactor.ts`), never expose keys or endpoint hosts in `/status`, and isolate untrusted post text in `<untrusted_post_json>` tags.
+6. **No secrets in git:** Never commit `.dev.vars`, `.env`, tokens, signing keys, master keys, or cookies.
 
 ## 4. Testing Standards
 

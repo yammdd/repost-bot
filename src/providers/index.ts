@@ -127,8 +127,15 @@ export function formatSupportedPlatformsMessage(): string {
     ),
     "",
     "**Usage**",
-    "- `/repost url:<link> [spoiler] [quality:best|compact]`",
+    "- `/repost url:<link> [spoiler] [quality:best|compact] [translate:True] [target_lang]`",
     "- Tip: Wrap a link in `||...||` to mark the card as a spoiler.",
+    "",
+    "**Optional AI Translation (BYOK)**",
+    "- `/config [scope]` - Save your OpenAI-compatible API key privately (encrypted in D1)",
+    "- `/model [model_id] [scope]` - Switch active model without re-entering your API key",
+    "- `/language language:<lang> [scope]` - Set default target language (default: **English**)",
+    "- `/status [scope]` - Check configuration status (never displays keys or endpoint URLs)",
+    "- `/reset_config [scope]` - Delete saved credentials and cached translations",
   ];
   return lines.join("\n");
 }

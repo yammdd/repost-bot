@@ -1,7 +1,8 @@
-/** Register /repost and /supported slash commands with Discord REST API. */
+/** Register 7 slash-only commands with Discord REST API (no context menu commands). */
 
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { LANGUAGE_LIST } from "../llm/languages.js";
 
 function loadDotDevVars(): void {
   for (const name of [".dev.vars", ".env"]) {
@@ -31,6 +32,22 @@ if (!appId || !botToken) {
   console.error("Missing DISCORD_APP_ID or DISCORD_BOT_TOKEN (set in env or .dev.vars).");
   process.exit(1);
 }
+
+const SCOPE_OPTION = {
+  name: "scope",
+  description: "Target configuration scope (default: Server in guilds, Personal in DMs)",
+  type: 3, // STRING
+  required: false,
+  choices: [
+    { name: "Server (admins only)", value: "server" },
+    { name: "Personal (your account)", value: "personal" },
+  ],
+};
+
+const LANGUAGE_CHOICES = LANGUAGE_LIST.map((lang) => ({
+  name: `${lang.label} (${lang.code})`,
+  value: lang.code,
+}));
 
 // integration_types: [0 = GUILD_INSTALL, 1 = USER_INSTALL]
 // contexts: [0 = GUILD, 1 = BOT_DM, 2 = PRIVATE_CHANNEL]
@@ -64,6 +81,19 @@ const commands = [
           { name: "Compact (<= 720p)", value: "compact" },
         ],
       },
+      {
+        name: "translate",
+        description: "Translate post text using your configured BYOK AI key (default target: English)",
+        type: 5, // BOOLEAN
+        required: false,
+      },
+      {
+        name: "target_lang",
+        description: "Override the translation target language for this repost",
+        type: 3, // STRING
+        required: false,
+        choices: LANGUAGE_CHOICES,
+      },
     ],
   },
   {
@@ -72,6 +102,63 @@ const commands = [
     type: 1,
     integration_types: [0, 1],
     contexts: [0, 1, 2],
+  },
+  {
+    name: "config",
+    description: "Configure your BYOK AI API key, endpoint, and model for post translation.",
+    type: 1,
+    integration_types: [0, 1],
+    contexts: [0, 1, 2],
+    options: [SCOPE_OPTION],
+  },
+  {
+    name: "model",
+    description: "Switch the active AI model for post translation without re-entering your key.",
+    type: 1,
+    integration_types: [0, 1],
+    contexts: [0, 1, 2],
+    options: [
+      {
+        name: "model_id",
+        description: "New model ID to test and activate (omit to open picker)",
+        type: 3,
+        required: false,
+      },
+      SCOPE_OPTION,
+    ],
+  },
+  {
+    name: "language",
+    description: "Set the default target language for post translation (default: English).",
+    type: 1,
+    integration_types: [0, 1],
+    contexts: [0, 1, 2],
+    options: [
+      {
+        name: "language",
+        description: "Default target language",
+        type: 3,
+        required: true,
+        choices: LANGUAGE_CHOICES,
+      },
+      SCOPE_OPTION,
+    ],
+  },
+  {
+    name: "status",
+    description: "Show AI translation configuration status (never exposes keys or endpoint URLs).",
+    type: 1,
+    integration_types: [0, 1],
+    contexts: [0, 1, 2],
+    options: [SCOPE_OPTION],
+  },
+  {
+    name: "reset_config",
+    description: "Delete saved AI credentials and cached translations for this scope.",
+    type: 1,
+    integration_types: [0, 1],
+    contexts: [0, 1, 2],
+    options: [SCOPE_OPTION],
   },
 ];
 

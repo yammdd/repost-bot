@@ -12,6 +12,11 @@ DISCORD_BOT_TOKEN=your_discord_bot_token_here
 # If omitted, the Worker derives a key from DISCORD_PUBLIC_KEY with domain separation.
 PROXY_SIGNING_KEY=replace_with_a_long_random_secret_string
 
+# Required only for optional BYOK AI post translation (alongside D1 binding DB)
+# Generate with: node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
+# Keep fixed permanently once users/servers save encrypted API keys.
+VAULT_MASTER_KEY=replace_with_a_32_plus_char_random_master_key
+
 # Optional: restrict `npm run register` to one test server for instant command sync
 DEV_GUILD_ID=
 

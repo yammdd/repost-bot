@@ -5,13 +5,31 @@
   "compatibility_date": "2026-01-01",
   "observability": {
     "enabled": true
+  },
+  "vars": {
+    "DEFAULT_TARGET_LANGUAGE": "en",
+    "LLM_REQUEST_TIMEOUT_SECONDS": "25",
+    "SMOKE_TEST_TIMEOUT_SECONDS": "15",
+    "TRANSLATION_CACHE_TTL_SECONDS": "3600",
+    "ALLOW_LOCAL_ENDPOINTS": "false"
   }
-  // Configure secrets with `npx wrangler secret put <NAME>`:
+  // Uncomment after creating your D1 database (`repost-bot-db`) and filling database_id:
+  // "d1_databases": [
+  //   {
+  //     "binding": "DB",
+  //     "database_name": "repost-bot-db",
+  //     "database_id": "<YOUR_D1_DATABASE_ID>",
+  //     "migrations_dir": "migrations"
+  //   }
+  // ]
+  // Configure secrets via Cloudflare Dashboard (Type = Secret) or `npx wrangler secret put <NAME>`:
   //   Required:
   //     DISCORD_APP_ID      - Application ID from Discord Developer Portal
   //     DISCORD_PUBLIC_KEY  - Public Key (hex) from Discord Developer Portal
   //   Recommended:
   //     PROXY_SIGNING_KEY   - Random secret string for HMAC-signed /m/* media proxy URLs
+  //   Required for optional BYOK AI translation (alongside D1 binding DB):
+  //     VAULT_MASTER_KEY    - Fixed random string (>= 32 chars). Never change after /config.
   //   Optional:
   //     ALLOWED_CHANNEL_IDS - Comma-separated guild channel/parent IDs (empty = all)
   //     COBALT_API_URL      - Self-hosted Cobalt API base URL for YouTube 1080p MP4
