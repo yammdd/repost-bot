@@ -1,4 +1,4 @@
-/** Register /repost, /supported, and Message Context Menu "Repost" with Discord REST API. */
+/** Register /repost and /supported slash commands with Discord REST API. */
 
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -70,12 +70,6 @@ const commands = [
     name: "supported",
     description: "List all 11 supported platforms and usage tips.",
     type: 1,
-    integration_types: [0, 1],
-    contexts: [0, 1, 2],
-  },
-  {
-    name: "Repost",
-    type: 3, // MESSAGE context menu
     integration_types: [0, 1],
     contexts: [0, 1, 2],
   },

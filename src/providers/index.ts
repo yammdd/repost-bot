@@ -128,7 +128,6 @@ export function formatSupportedPlatformsMessage(): string {
     "",
     "**Usage**",
     "- `/repost url:<link> [spoiler] [quality:best|compact]`",
-    "- Right-click or long-press any message -> **Apps -> Repost**",
     "- Tip: Wrap a link in `||...||` to mark the card as a spoiler.",
   ];
   return lines.join("\n");
