@@ -10,6 +10,7 @@ import worker from "../src/index.js";
 import { preparePostMedia } from "../src/media.js";
 import { getProvider } from "../src/providers/index.js";
 import type { Env, PostData } from "../src/types.js";
+import { buildSyntheticFragmentedMp4 } from "./helpers/mp4-fixture.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -360,5 +361,90 @@ describe("Cloudflare Worker entrypoint", () => {
     expect(resPortrait.files).toHaveLength(0);
     expect(resPortrait.gallery[0].originalUrl).toBe("https://video.twimg.com/vid/1080x1920/fhd.mp4");
     expect(resPortrait.hdVideoLinks[0].label).toBe("HD Video (1080p)");
+  });
+
+  it("preparePostMedia muxes split DASH HD video + audio and falls back to progressive on mux error", async () => {
+    const env: Env = {
+      DISCORD_APP_ID: "111222333",
+      DISCORD_PUBLIC_KEY: "00".repeat(32),
+      PROXY_SIGNING_KEY: "test-signing-key",
+    };
+    const vidBytes = buildSyntheticFragmentedMp4({
+      handler: "vide",
+      codec: "av01",
+      timescale: 15360,
+      width: 1708,
+      height: 960,
+      defDur: 512,
+      defFlags: 0x10000,
+      fragments: [{ tfdt: 0, firstFlags: 0, samples: [new Uint8Array([1, 2, 3, 4])] }],
+    });
+    const audBytes = buildSyntheticFragmentedMp4({
+      handler: "soun",
+      codec: "mp4a",
+      timescale: 44100,
+      defDur: 2048,
+      fragments: [{ tfdt: 0, samples: [new Uint8Array([5, 6, 7])] }],
+    });
+    const progressiveFallback = new Uint8Array([
+      0, 0, 0, 20, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0, 0, 0, 0, 0, 0, 0, 0,
+    ]);
+
+    const dashPost: PostData = {
+      platform: "facebook",
+      sourceUrl: "https://www.facebook.com/reel/1/",
+      finalUrl: "https://www.facebook.com/reel/1/",
+      images: [],
+      videos: [
+        {
+          url: "https://video.fbcdn.net/dash_960.mp4",
+          audioUrl: "https://video.fbcdn.net/dash_aud.mp4",
+          fallbackUrl: "https://video.fbcdn.net/prog_sd.mp4",
+          dashVariants: [
+            { url: "https://video.fbcdn.net/dash_960.mp4", width: 1708, height: 960, bitrate: 1_400_000 },
+          ],
+          width: 1708,
+          height: 960,
+          duration: 10,
+          hasAudio: true,
+        },
+      ],
+      stats: {},
+      extractor: "facebook_reel_sjs",
+    };
+
+    // Success case: muxes video + audio and keeps proxyFallbacks pointed to progressive fallbackUrl.
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const u = String(input);
+      if (init?.method === "HEAD") return new Response(null, { status: 405 });
+      if (u.includes("dash_aud.mp4")) return new Response(audBytes, { status: 200 });
+      if (u.includes("dash_960.mp4")) return new Response(vidBytes, { status: 200 });
+      return new Response(null, { status: 404 });
+    });
+    const ok = await preparePostMedia(dashPost, { env, origin: "https://bot.example.workers.dev" });
+    expect(ok.files).toHaveLength(1);
+    expect(ok.files[0].name).toBe("vid_1.mp4");
+    expect(new TextDecoder().decode(ok.files[0].data)).toContain("moov");
+    expect(new TextDecoder().decode(ok.files[0].data)).toContain("soun");
+    const proxyUrl = new URL(ok.proxyFallbacks["attachment://vid_1.mp4"]);
+    const decodedTarget = Buffer.from(
+      proxyUrl.searchParams.get("u")!.replace(/-/g, "+").replace(/_/g, "/"),
+      "base64",
+    ).toString("utf8");
+    expect(decodedTarget).toBe("https://video.fbcdn.net/prog_sd.mp4");
+
+    // Failure case: corrupt DASH video falls back cleanly to progressive MP4.
+    vi.restoreAllMocks();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const u = String(input);
+      if (init?.method === "HEAD") return new Response(null, { status: 405 });
+      if (u.includes("dash_aud.mp4")) return new Response(audBytes, { status: 200 });
+      if (u.includes("dash_960.mp4")) return new Response(new Uint8Array([1, 2, 3]), { status: 200 });
+      if (u.includes("prog_sd.mp4")) return new Response(progressiveFallback, { status: 200 });
+      return new Response(null, { status: 404 });
+    });
+    const fb = await preparePostMedia(dashPost, { env, origin: "https://bot.example.workers.dev" });
+    expect(fb.files).toHaveLength(1);
+    expect(fb.gallery[0].originalUrl).toBe("https://video.fbcdn.net/prog_sd.mp4");
   });
 });

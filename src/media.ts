@@ -1,13 +1,22 @@
 /** Dual-mode HQ image & 1080p video preparer (Discord attachments + signed stream proxy). */
 
 import { IMAGE_HEADERS, isSafePublicUrl, safeFetch, safeHead } from "./http.js";
+import { muxMp4Streams } from "./mp4-muxer.js";
 import { isAllowedProxyUrl, resolveProxySecret, signProxyUrl } from "./proxy.js";
-import { CrawlError, type FetchContext, type MediaImage, type MediaVideo, type PostData } from "./types.js";
+import {
+  CrawlError,
+  type DashVideoVariant,
+  type FetchContext,
+  type MediaImage,
+  type MediaVideo,
+  type PostData,
+} from "./types.js";
 
 export const MAX_GALLERY_ITEMS = 10;
 export const MAX_SINGLE_FILE_BYTES = 19 * 1024 * 1024;
 export const MAX_TOTAL_ATTACHMENT_BYTES = Math.floor(19.5 * 1024 * 1024);
 export const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
+const DISCORD_BASE_UPLOAD_SAFE_BYTES = Math.floor(9.4 * 1024 * 1024);
 
 export interface UploadedFile {
   name: string;
@@ -169,6 +178,48 @@ async function buildSignedOrDirectUrl(
   return { url: targetUrl, isProxied: false };
 }
 
+function prioritizeDashVariants(
+  variants: DashVideoVariant[],
+  durationSec: number | undefined,
+  videoCapBase: number,
+  videoCapMax: number,
+): DashVideoVariant[] {
+  const safe = variants.filter((c) => isSafePublicUrl(c.url));
+  if (safe.length === 0) return [];
+
+  const estimateBytes = (c: DashVideoVariant): number | undefined => {
+    if (!durationSec || durationSec <= 0 || !c.bitrate || c.bitrate <= 0) return undefined;
+    return Math.ceil(((c.bitrate * durationSec) / 8) * 1.08);
+  };
+
+  const isHdOrTop = (c: DashVideoVariant, topArea: number): boolean => {
+    const area = (c.width ?? 0) * (c.height ?? 0);
+    if (topArea > 0 && area === topArea) return true;
+    const shortSide = c.width && c.height ? Math.min(c.width, c.height) : 0;
+    const longSide = c.width && c.height ? Math.max(c.width, c.height) : 0;
+    return shortSide >= 720 || longSide >= 1280;
+  };
+
+  const topArea = safe.reduce((max, c) => Math.max(max, (c.width ?? 0) * (c.height ?? 0)), 0);
+  const fitsBase: DashVideoVariant[] = [];
+  const fitsMaxOnly: DashVideoVariant[] = [];
+  const unknownOrOversized: DashVideoVariant[] = [];
+
+  for (const c of safe) {
+    const est = estimateBytes(c);
+    if (est !== undefined && est <= videoCapBase) fitsBase.push(c);
+    else if (est !== undefined && est <= videoCapMax) fitsMaxOnly.push(c);
+    else unknownOrOversized.push(c);
+  }
+
+  const hasHdInBase = fitsBase.some((c) => isHdOrTop(c, topArea));
+  const ordered = hasHdInBase
+    ? [...fitsBase, ...fitsMaxOnly, ...unknownOrOversized]
+    : [...fitsMaxOnly, ...fitsBase, ...unknownOrOversized];
+
+  return ordered.slice(0, 3);
+}
+
 export async function preparePostMedia(
   post: PostData,
   ctx: FetchContext,
@@ -275,7 +326,104 @@ export async function preparePostMedia(
         }
       };
 
-      const res = await tryAttachVideo(v.url);
+      const tryAttachDashMuxedVideo = async (): Promise<"attached" | "failed"> => {
+        if (!v.audioUrl || !isSafePublicUrl(v.audioUrl)) return "failed";
+        const probeCap = Math.min(singleCap, remaining);
+        if (probeCap < 300_000) return "failed";
+
+        let audioBytes: Uint8Array;
+        try {
+          const audioResp = await safeFetch(v.audioUrl, {
+            headers: reqHeaders,
+            maxBytes: Math.min(4 * 1024 * 1024, probeCap - 200_000),
+            timeoutMs: 12_000,
+          });
+          if (audioResp.status !== 200 || !detectVideoFormat(audioResp.bytes)) return "failed";
+          audioBytes = audioResp.bytes;
+        } catch {
+          return "failed";
+        }
+
+        const overheadReserve = 65_536;
+        const videoCapMax = probeCap - audioBytes.byteLength - overheadReserve;
+        if (videoCapMax < 100_000) return "failed";
+        const videoCapBase = Math.min(
+          videoCapMax,
+          DISCORD_BASE_UPLOAD_SAFE_BYTES - audioBytes.byteLength - overheadReserve,
+        );
+
+        const rawCandidates: DashVideoVariant[] =
+          v.dashVariants && v.dashVariants.length > 0
+            ? v.dashVariants
+            : [{ url: v.url, width: v.width, height: v.height, bitrate: v.bitrate }];
+        const candidates = prioritizeDashVariants(
+          rawCandidates,
+          v.duration,
+          videoCapBase,
+          videoCapMax,
+        );
+
+        for (const cand of candidates) {
+          try {
+            const head = await safeHead(cand.url, reqHeaders, 5_000);
+            if (head.status >= 200 && head.status < 300 && head.contentLength !== null) {
+              if (head.contentLength > videoCapMax) continue;
+            }
+          } catch (err) {
+            if (err instanceof CrawlError && err.reason === "too_large") continue;
+          }
+
+          try {
+            const vidResp = await safeFetch(cand.url, {
+              headers: reqHeaders,
+              maxBytes: videoCapMax,
+              timeoutMs: 18_000,
+            });
+            if (vidResp.status !== 200 || vidResp.bytes.byteLength === 0) continue;
+            if (!detectVideoFormat(vidResp.bytes)) continue;
+
+            const muxed = muxMp4Streams(vidResp.bytes, audioBytes);
+            if (muxed.byteLength > probeCap || !detectVideoFormat(muxed)) continue;
+
+            const filename = `${stem}.mp4`;
+            const attachmentUrl = `attachment://${filename}`;
+            files.push({
+              name: filename,
+              data: muxed,
+              contentType: "video/mp4",
+              description: v.alt?.slice(0, 1024),
+            });
+            usedBytes += muxed.byteLength;
+
+            // Keep proxy fallback pointing to a muxed URL with audio.
+            const proxyFallback = await buildSignedOrDirectUrl(
+              fallbackUrl ?? cand.url,
+              filename,
+              ctx,
+              secret,
+              referer,
+            );
+            proxyFallbacks[attachmentUrl] = proxyFallback.url;
+
+            gallery.push({
+              kind: "video",
+              mediaUrl: attachmentUrl,
+              alt: v.alt?.slice(0, 1024),
+              spoiler: options.spoiler,
+              isProxied: false,
+              originalUrl: cand.url,
+            });
+            return "attached";
+          } catch {
+            // Try next DASH representation or fall back to progressive HD.
+          }
+        }
+        return "failed";
+      };
+
+      const res: "attached" | "too_large" | "timeout" | "failed" = v.audioUrl
+        ? await tryAttachDashMuxedVideo()
+        : await tryAttachVideo(v.url);
       if (res === "attached") {
         attached = true;
       } else if (res === "failed" && fallbackUrl) {

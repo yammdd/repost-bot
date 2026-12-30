@@ -12,6 +12,7 @@ import {
 } from "../http.js";
 import {
   CrawlError,
+  type DashVideoVariant,
   type ExternalLink,
   type FetchContext,
   type MediaImage,
@@ -55,6 +56,8 @@ const SJS_MARKERS = [
   "playable_url_quality_hd",
   "progressive_urls",
   "videoDeliveryResponseFragment",
+  "all_video_dash_prefetch_representations",
+  "dash_manifest_xml_string",
   "attached_story",
   "RelayPrefetchedStreamCache",
   "short_form_video_context",
@@ -338,6 +341,295 @@ function upgradeSdVideosWithPageHd(
       fallbackUrl: prevSd !== pageVideos.hd[0] ? prevSd : videos[0].fallbackUrl,
     };
   }
+}
+
+function decodeFbBase64Json(raw: string): Record<string, unknown> | null {
+  try {
+    const normalized = raw.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4);
+    const bin = atob(padded);
+    const parsed = JSON.parse(bin) as unknown;
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseFbEfg(url?: string): Record<string, unknown> | null {
+  if (!url) return null;
+  try {
+    const efg = new URL(url).searchParams.get("efg");
+    return efg ? decodeFbBase64Json(efg) : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseFbProgressiveWidth(url?: string): number | undefined {
+  const efg = parseFbEfg(url);
+  const tag = typeof efg?.vencode_tag === "string" ? efg.vencode_tag : undefined;
+  if (!tag) return undefined;
+  const m = /\.C\d+\.(\d+)\./i.exec(tag);
+  if (!m) return undefined;
+  const n = Number.parseInt(m[1], 10);
+  return Number.isFinite(n) && n > 0 ? n : undefined;
+}
+
+function extractTargetVideoId(finalUrl: string, postId?: string): string | undefined {
+  if (postId && /^\d+$/.test(postId)) return postId;
+  try {
+    const parsed = new URL(finalUrl);
+    const pathMatch = /\/(?:reel|reels|videos)\/(\d+)/i.exec(parsed.pathname);
+    if (pathMatch?.[1]) return pathMatch[1];
+    const vParam = parsed.searchParams.get("v");
+    if (vParam && /^\d+$/.test(vParam)) return vParam;
+  } catch {
+    // Ignore malformed URLs
+  }
+  return undefined;
+}
+
+function codecCompatibilityRank(codecs?: string): number {
+  const c = (codecs ?? "").toLowerCase();
+  if (c.startsWith("avc1") || c.startsWith("avc3")) return 3;
+  if (c.startsWith("vp09") || c.startsWith("vp9")) return 2;
+  if (c.startsWith("av01")) return 1;
+  return 0;
+}
+
+interface RawDashRep {
+  url: string;
+  videoId?: string;
+  mimeType?: string;
+  codecs?: string;
+  width?: number;
+  height?: number;
+  bitrate?: number;
+}
+
+function parseXmlAttr(tag: string, name: string): string | undefined {
+  const re = new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"`, "i");
+  const m = re.exec(tag);
+  return m?.[1] ? decodeHtmlEntities(m[1]) : undefined;
+}
+
+function parsePositiveInt(raw?: string): number | undefined {
+  if (!raw || !/^\d+$/.test(raw)) return undefined;
+  const n = Number.parseInt(raw, 10);
+  return Number.isFinite(n) && n > 0 ? n : undefined;
+}
+
+function extractDashRepsFromMpd(xml: string, out: RawDashRep[]): void {
+  const repRe = /<Representation\b([^>]*)>([\s\S]*?)<\/Representation>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = repRe.exec(xml)) !== null) {
+    const attrs = m[1];
+    const body = m[2];
+    const baseMatch = /<BaseURL\b[^>]*>([\s\S]*?)<\/BaseURL>/i.exec(body);
+    if (!baseMatch?.[1]) continue;
+    const url = decodeHtmlEntities(baseMatch[1].trim());
+    if (!url.startsWith("http")) continue;
+    const efg = parseFbEfg(url);
+    const efgVid = efg?.video_id !== undefined ? String(efg.video_id) : undefined;
+    out.push({
+      url,
+      videoId: efgVid,
+      mimeType: parseXmlAttr(attrs, "mimeType"),
+      codecs: parseXmlAttr(attrs, "codecs"),
+      width: parsePositiveInt(parseXmlAttr(attrs, "width")),
+      height: parsePositiveInt(parseXmlAttr(attrs, "height")),
+      bitrate: parsePositiveInt(parseXmlAttr(attrs, "bandwidth")),
+    });
+  }
+}
+
+function collectDashRepsDeep(obj: unknown, out: RawDashRep[], depth = 0): void {
+  if (!obj || typeof obj !== "object" || depth > 20) return;
+  if (Array.isArray(obj)) {
+    for (const item of obj) collectDashRepsDeep(item, out, depth + 1);
+    return;
+  }
+
+  const rec = obj as Record<string, unknown>;
+  if (typeof rec.base_url === "string" && rec.base_url.startsWith("http") && rec.base_url.includes(".mp4")) {
+    const efg = parseFbEfg(rec.base_url);
+    const efgVid = efg?.video_id !== undefined ? String(efg.video_id) : undefined;
+    out.push({
+      url: rec.base_url,
+      videoId: efgVid,
+      mimeType: typeof rec.mime_type === "string" ? rec.mime_type : undefined,
+      codecs: typeof rec.codecs === "string" ? rec.codecs : undefined,
+      width: typeof rec.width === "number" && rec.width > 0 ? rec.width : undefined,
+      height: typeof rec.height === "number" && rec.height > 0 ? rec.height : undefined,
+      bitrate: typeof rec.bandwidth === "number" && rec.bandwidth > 0 ? rec.bandwidth : undefined,
+    });
+  }
+
+  for (const [k, v] of Object.entries(rec)) {
+    if (k === "comment_list_renderer" || k === "interesting_top_level_comments") continue;
+    if (typeof v === "string" && (k === "dash_manifest_xml_string" || k === "dash_manifest") && v.includes("<MPD")) {
+      extractDashRepsFromMpd(v, out);
+    } else if (v && typeof v === "object") {
+      collectDashRepsDeep(v, out, depth + 1);
+    }
+  }
+}
+
+function extractDashStreams(
+  payloads: unknown[],
+  rawHtml: string,
+  targetVideoId?: string,
+  focusNode?: unknown,
+): { videos: DashVideoVariant[]; audioUrl?: string } {
+  const focusReps: RawDashRep[] = [];
+  if (focusNode) collectDashRepsDeep(focusNode, focusReps);
+
+  const pageReps: RawDashRep[] = [];
+  for (const p of payloads) collectDashRepsDeep(p, pageReps);
+
+  if (focusReps.length === 0 && pageReps.length === 0 && rawHtml.includes("<MPD")) {
+    const mpdRe = /"(?:dash_manifest_xml_string|dash_manifest)"\s*:\s*"((?:[^"\\]|\\.)+)"/g;
+    let m: RegExpExecArray | null;
+    while ((m = mpdRe.exec(rawHtml)) !== null) {
+      try {
+        const decoded = JSON.parse(`"${m[1]}"`) as string;
+        if (decoded.includes("<MPD")) extractDashRepsFromMpd(decoded, pageReps);
+      } catch {
+        // Ignore malformed escaped manifest strings
+      }
+    }
+  }
+
+  const allReps = focusReps.length > 0 ? [...focusReps, ...pageReps] : pageReps;
+  if (allReps.length === 0) return { videos: [] };
+
+  let scopedReps = allReps;
+  if (targetVideoId) {
+    const matching = allReps.filter((r) => r.videoId === targetVideoId);
+    if (matching.length > 0) scopedReps = matching;
+  }
+
+  const videoMap = new Map<string, DashVideoVariant>();
+  const audioReps: RawDashRep[] = [];
+
+  for (const rep of scopedReps) {
+    const mime = (rep.mimeType ?? "").toLowerCase();
+    const isAudio = mime.startsWith("audio/") || (rep.codecs ?? "").toLowerCase().startsWith("mp4a");
+    const isVideo = mime.startsWith("video/") || (!isAudio && (rep.width ?? 0) > 0 && (rep.height ?? 0) > 0);
+    if (isAudio) {
+      audioReps.push(rep);
+    } else if (isVideo) {
+      const key = rep.url.split("?")[0];
+      const existing = videoMap.get(key);
+      if (
+        !existing ||
+        (!existing.width && rep.width) ||
+        (!existing.bitrate && rep.bitrate) ||
+        (!existing.codecs && rep.codecs)
+      ) {
+        videoMap.set(key, {
+          url: rep.url,
+          width: rep.width ?? existing?.width,
+          height: rep.height ?? existing?.height,
+          bitrate: rep.bitrate ?? existing?.bitrate,
+          codecs: rep.codecs ?? existing?.codecs,
+        });
+      }
+    }
+  }
+
+  const videos = [...videoMap.values()].sort((a, b) => {
+    const areaA = (a.width ?? 0) * (a.height ?? 0);
+    const areaB = (b.width ?? 0) * (b.height ?? 0);
+    if (areaB !== areaA) return areaB - areaA;
+    const codecDiff = codecCompatibilityRank(b.codecs) - codecCompatibilityRank(a.codecs);
+    if (codecDiff !== 0) return codecDiff;
+    return (b.bitrate ?? 0) - (a.bitrate ?? 0);
+  });
+
+  audioReps.sort((a, b) => {
+    const mp4aA = (a.codecs ?? "").toLowerCase().startsWith("mp4a") ? 1 : 0;
+    const mp4aB = (b.codecs ?? "").toLowerCase().startsWith("mp4a") ? 1 : 0;
+    if (mp4aB !== mp4aA) return mp4aB - mp4aA;
+    return (b.bitrate ?? 0) - (a.bitrate ?? 0);
+  });
+
+  return {
+    videos,
+    audioUrl: audioReps[0]?.url,
+  };
+}
+
+function applyDashUpgrade(
+  videos: MediaVideo[],
+  dash: { videos: DashVideoVariant[]; audioUrl?: string },
+  duration?: number,
+): void {
+  if (dash.videos.length === 0 || !dash.audioUrl) return;
+  const top = dash.videos[0];
+  if (videos.length === 0) {
+    videos.push({
+      url: top.url,
+      audioUrl: dash.audioUrl,
+      dashVariants: dash.videos,
+      width: top.width,
+      height: top.height,
+      bitrate: top.bitrate,
+      duration,
+      mimeType: "video/mp4",
+      hasAudio: true,
+    });
+    return;
+  }
+
+  if (videos.length === 1) {
+    const current = videos[0];
+    const progWidth = parseFbProgressiveWidth(current.url) ?? current.width;
+    const dashWidth = top.width ?? 0;
+    const dashLong = Math.max(top.width ?? 0, top.height ?? 0);
+    const shouldUpgrade =
+      progWidth !== undefined ? dashWidth > progWidth : dashLong > 900;
+    if (shouldUpgrade) {
+      videos[0] = {
+        ...current,
+        url: top.url,
+        fallbackUrl: current.url,
+        audioUrl: dash.audioUrl,
+        dashVariants: dash.videos,
+        width: top.width ?? current.width,
+        height: top.height ?? current.height,
+        bitrate: top.bitrate ?? current.bitrate,
+        duration: current.duration ?? duration,
+        mimeType: "video/mp4",
+        hasAudio: true,
+      };
+    }
+  }
+}
+
+function extractDurationSeconds(payloads: unknown[], focusNode?: unknown): number | undefined {
+  let found: number | undefined;
+  const walk = (obj: unknown, depth = 0): void => {
+    if (found !== undefined || !obj || typeof obj !== "object" || depth > 16) return;
+    if (Array.isArray(obj)) {
+      for (const item of obj) walk(item, depth + 1);
+      return;
+    }
+    const rec = obj as Record<string, unknown>;
+    if (typeof rec.playable_duration_in_ms === "number" && rec.playable_duration_in_ms > 0) {
+      found = Math.round(rec.playable_duration_in_ms / 1000);
+      return;
+    }
+    for (const [k, v] of Object.entries(rec)) {
+      if (k === "comment_list_renderer" || k === "interesting_top_level_comments") continue;
+      if (v && typeof v === "object") walk(v, depth + 1);
+    }
+  };
+  if (focusNode) walk(focusNode);
+  if (found === undefined) {
+    for (const p of payloads) walk(p);
+  }
+  return found;
 }
 
 function extractBestVideo(media: Record<string, unknown>): MediaVideo | null {
@@ -792,7 +1084,8 @@ function parseReelNode(
 ): PostData {
   const sfvc = (node.short_form_video_context ?? node) as Record<string, unknown>;
   const creationStory = (sfvc.creation_story ?? node.creation_story ?? {}) as Record<string, unknown>;
-  const video = (sfvc.video ?? node.video ?? node) as Record<string, unknown>;
+  const playbackVideo = sfvc.playback_video as Record<string, unknown> | undefined;
+  const video = (playbackVideo ?? sfvc.video ?? node.video ?? node) as Record<string, unknown>;
   const actors = creationStory.actors as unknown[] | undefined;
   const firstActor =
     Array.isArray(actors) && actors[0] && typeof actors[0] === "object"
@@ -851,7 +1144,10 @@ function parseReelNode(
   const views = sfvc.video_view_count ?? video.video_view_count ?? video.play_count ?? sfvc.play_count;
 
   const videos: MediaVideo[] = [];
-  const extractedVid = extractBestVideo(video) ?? extractBestVideo(sfvc);
+  const extractedVid =
+    (playbackVideo ? extractBestVideo(playbackVideo) : null) ??
+    extractBestVideo(video) ??
+    extractBestVideo(sfvc);
   if (extractedVid) {
     videos.push(extractedVid);
   } else if (rawVideos.hd || rawVideos.sd) {
@@ -971,6 +1267,9 @@ export function parseFacebookHtml(
     } else {
       upgradeSdVideosWithPageHd(post.videos, pageVideos, pageHdSet);
     }
+    const targetVideoId = extractTargetVideoId(finalUrl, post.postId);
+    const dash = extractDashStreams(payloads, rawHtml, targetVideoId, candidates[0].story);
+    applyDashUpgrade(post.videos, dash, extractDurationSeconds(payloads, candidates[0].story));
     return post;
   }
 
@@ -982,6 +1281,9 @@ export function parseFacebookHtml(
     reelCandidates.sort((a, b) => b.score - a.score);
     const reel = parseReelNode(reelCandidates[0].node, rawHtml, sourceUrl, finalUrl, mergedRawVideos);
     upgradeSdVideosWithPageHd(reel.videos, pageVideos, pageHdSet);
+    const targetVideoId = extractTargetVideoId(finalUrl, reel.postId);
+    const dash = extractDashStreams(payloads, rawHtml, targetVideoId, reelCandidates[0].node);
+    applyDashUpgrade(reel.videos, dash, extractDurationSeconds(payloads, reelCandidates[0].node));
     if (reel.text || reel.videos.length > 0) {
       return reel;
     }
@@ -992,8 +1294,10 @@ export function parseFacebookHtml(
   const ogImage = first["og:image"];
   const desc = first["og:description"] ?? first.description;
   const title = first["og:title"];
-  if (!desc && !ogImage && !ogVideo && !mergedRawVideos.hd && !mergedRawVideos.sd) return null;
-  if ((title === "Facebook" || title === "Log into Facebook") && !desc && !ogVideo && !mergedRawVideos.hd) {
+  const targetVideoId = extractTargetVideoId(first["og:url"] ?? finalUrl);
+  const ogDash = extractDashStreams(payloads, rawHtml, targetVideoId);
+  if (!desc && !ogImage && !ogVideo && !mergedRawVideos.hd && !mergedRawVideos.sd && ogDash.videos.length === 0) return null;
+  if ((title === "Facebook" || title === "Log into Facebook") && !desc && !ogVideo && !mergedRawVideos.hd && ogDash.videos.length === 0) {
     return null;
   }
 
@@ -1011,6 +1315,7 @@ export function parseFacebookHtml(
     videoUrl && videoUrl.startsWith("http")
       ? [{ url: videoUrl, fallbackUrl: mergedRawVideos.sd !== videoUrl ? mergedRawVideos.sd : undefined, mimeType: "video/mp4", hasAudio: true }]
       : [];
+  applyDashUpgrade(videos, ogDash, extractDurationSeconds(payloads));
   const images: MediaImage[] =
     videos.length === 0 && ogImage && ogImage.startsWith("http") && !isProfilePic
       ? [{ url: ogImage }]

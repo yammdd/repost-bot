@@ -48,9 +48,19 @@ export interface MediaImage {
   mediaId?: string;
 }
 
+export interface DashVideoVariant {
+  url: string;
+  width?: number;
+  height?: number;
+  bitrate?: number;
+  codecs?: string;
+}
+
 export interface MediaVideo {
   url: string;
   fallbackUrl?: string;
+  audioUrl?: string;
+  dashVariants?: DashVideoVariant[];
   width?: number;
   height?: number;
   duration?: number;

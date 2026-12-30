@@ -433,6 +433,79 @@ describe("Provider parsers (offline synthetic fixtures)", () => {
     expect(upgraded?.videos[0].fallbackUrl).toBe("https://video.fbcdn.net/sd_852x478.mp4");
   });
 
+  it("Facebook: upgrades 852px progressive Reel to DASH HD while preferring avc1 and filtering by video_id", () => {
+    const b64 = (obj: Record<string, unknown>) =>
+      Buffer.from(JSON.stringify(obj)).toString("base64");
+    const prog852 = `https://video.fbcdn.net/prog_852.mp4?efg=${encodeURIComponent(b64({ vencode_tag: "xpv_progressive.FACEBOOK..C2.852.dash_h264-basic-gen2_720p" }))}`;
+    const prog1920 = `https://video.fbcdn.net/prog_1920.mp4?efg=${encodeURIComponent(b64({ vencode_tag: "xpv_progressive.FACEBOOK..C2.1920.dash_h264-basic-gen2_1080p" }))}`;
+    const dashTarget960 = `https://video.fbcdn.net/dash_960_av01.mp4?efg=${encodeURIComponent(b64({ video_id: 1732650595260476 }))}`;
+    const dashOther1080 = `https://video.fbcdn.net/dash_other_1080.mp4?efg=${encodeURIComponent(b64({ video_id: 999999999999 }))}`;
+    const dashAudio = `https://video.fbcdn.net/dash_audio.mp4?efg=${encodeURIComponent(b64({ video_id: 1732650595260476 }))}`;
+
+    // 1) Upgrades 852px progressive Reel to 1708x960 DASH and ignores unrelated video_id 999999999999.
+    const reelHtml = `
+      <html><body>
+        <script type="application/json">{"short_form_video_context":{"creation_story":{"post_id":"1732650595260476","message":{"text":"Reel"}},"playback_video":{"playable_duration_in_ms":38000,"browser_native_hd_url":"${prog852}"}},"extensions":{"all_video_dash_prefetch_representations":[{"representations":[{"base_url":"${dashOther1080}","mime_type":"video/mp4","codecs":"av01.0.08M.08","width":1920,"height":1080,"bandwidth":2000000},{"base_url":"${dashTarget960}","mime_type":"video/mp4","codecs":"av01.0.08M.08","width":1708,"height":960,"bandwidth":1400000},{"base_url":"${dashAudio}","mime_type":"audio/mp4","codecs":"mp4a.40.5","width":0,"height":0,"bandwidth":58000}]}]}}</script>
+      </body></html>
+    `;
+    const upgraded = parseFacebookHtml(
+      reelHtml,
+      "https://www.facebook.com/reel/1732650595260476/",
+      "https://www.facebook.com/reel/1732650595260476/",
+    );
+    expect(upgraded?.videos[0].url).toBe(dashTarget960);
+    expect(upgraded?.videos[0].fallbackUrl).toBe(prog852);
+    expect(upgraded?.videos[0].audioUrl).toBe(dashAudio);
+    expect(upgraded?.videos[0].width).toBe(1708);
+    expect(upgraded?.videos[0].height).toBe(960);
+    expect(upgraded?.videos[0].duration).toBe(38);
+
+    // 2) Prefers avc1 over av01 at equal resolution inside dash_manifest_xml_string.
+    const mpd = `<MPD><Representation mimeType="video/mp4" codecs="av01.0.08M.08" width="1920" height="1080" bandwidth="2500000"><BaseURL>https://video.fbcdn.net/1080_av01.mp4</BaseURL></Representation><Representation mimeType="video/mp4" codecs="avc1.640028" width="1920" height="1080" bandwidth="2000000"><BaseURL>https://video.fbcdn.net/1080_avc1.mp4</BaseURL></Representation><Representation mimeType="audio/mp4" codecs="mp4a.40.5" bandwidth="64000"><BaseURL>https://video.fbcdn.net/aud.mp4</BaseURL></Representation></MPD>`;
+    const mpdHtml = `
+      <html><body>
+        <script type="application/json">${JSON.stringify({
+          short_form_video_context: {
+            creation_story: { post_id: "42", message: { text: "MPD Reel" } },
+            playback_video: {
+              browser_native_hd_url: prog852,
+              videoDeliveryLegacyFields: { dash_manifest_xml_string: mpd },
+            },
+          },
+        })}</script>
+      </body></html>
+    `;
+    const mpdPost = parseFacebookHtml(
+      mpdHtml,
+      "https://www.facebook.com/reel/42/",
+      "https://www.facebook.com/reel/42/",
+    );
+    expect(mpdPost?.videos[0].url).toBe("https://video.fbcdn.net/1080_avc1.mp4");
+    expect(mpdPost?.videos[0].dashVariants?.[1].url).toBe("https://video.fbcdn.net/1080_av01.mp4");
+
+    // 3) Keeps already-1080p progressive MP4 without switching to split DASH.
+    const alreadyHdHtml = `
+      <html><body>
+        <script type="application/json">${JSON.stringify({
+          short_form_video_context: {
+            creation_story: { post_id: "77", message: { text: "Already 1080p" } },
+            playback_video: {
+              browser_native_hd_url: prog1920,
+              videoDeliveryLegacyFields: { dash_manifest_xml_string: mpd },
+            },
+          },
+        })}</script>
+      </body></html>
+    `;
+    const kept = parseFacebookHtml(
+      alreadyHdHtml,
+      "https://www.facebook.com/reel/77/",
+      "https://www.facebook.com/reel/77/",
+    );
+    expect(kept?.videos[0].url).toBe(prog1920);
+    expect(kept?.videos[0].audioUrl).toBeUndefined();
+  });
+
   it("Facebook: parses Reel og:title stats/author and merges truncated multiline og:description cleanly", () => {
     const ogTitle =
       "79K views · 2.4K reactions | 🖤 Ai bảo giáo sư Snape chỉ hợp với những bản nhạc u ám? Khi thầy bước vào lớp, thay vì giảng Hắc thuật thì... drop the beat 🎶😭 Snape ❌ giáo sư Độc dược lạnh lùng Snape ✅ DJ chính thức của Hogwarts Từ giờ mỗi lần thầy xuất hiện, trong đầu tôi tự động vang lên một bản nhạc khác luôn rồi 😂 #HarryPotter #Snape #SeverusSnape #Hogwarts #HarryPotterViệtNam | Harry Potter Việt Nam";

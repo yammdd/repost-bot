@@ -47,7 +47,8 @@ for (const rawUrl of urls) {
       if (post.text) console.log(`Text   : ${post.text.slice(0, 300)}`);
       if (post.communityNote) console.log(`Note   : ${post.communityNote.slice(0, 200)}`);
       for (const [i, v] of post.videos.entries()) {
-        console.log(`Video[${i}]: ${v.width ?? "?"}x${v.height ?? "?"} audio=${v.hasAudio} ${v.url}`);
+        const dashInfo = v.audioUrl ? ` dash=${v.dashVariants?.length ?? 1} variants + audio` : "";
+        console.log(`Video[${i}]: ${v.width ?? "?"}x${v.height ?? "?"} audio=${v.hasAudio}${dashInfo} ${v.url}`);
       }
       for (const [i, img] of post.images.entries()) {
         console.log(`Image[${i}]: ${img.width ?? "?"}x${img.height ?? "?"} ${img.url}`);
