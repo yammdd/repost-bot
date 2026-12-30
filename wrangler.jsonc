@@ -12,16 +12,15 @@
     "SMOKE_TEST_TIMEOUT_SECONDS": "15",
     "TRANSLATION_CACHE_TTL_SECONDS": "3600",
     "ALLOW_LOCAL_ENDPOINTS": "false"
-  }
-  // Uncomment after creating your D1 database (`repost-bot-db`) and filling database_id:
-  // "d1_databases": [
-  //   {
-  //     "binding": "DB",
-  //     "database_name": "repost-bot-db",
-  //     "database_id": "<YOUR_D1_DATABASE_ID>",
-  //     "migrations_dir": "migrations"
-  //   }
-  // ]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "repost-bot-db",
+      "database_id": "a33b64c2-a8ac-432c-8146-0e7d5b79c7ee",
+      "migrations_dir": "migrations"
+    }
+  ]
   // Configure secrets via Cloudflare Dashboard (Type = Secret) or `npx wrangler secret put <NAME>`:
   //   Required:
   //     DISCORD_APP_ID      - Application ID from Discord Developer Portal
