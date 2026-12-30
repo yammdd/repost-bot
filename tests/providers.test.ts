@@ -753,6 +753,7 @@ describe("Provider parsers (offline synthetic fixtures)", () => {
               url: "https://rr1.googlevideo.com/aud140_main.m4a",
               mimeType: 'audio/mp4; codecs="mp4a.40.2"',
               bitrate: 128_000,
+              contentLength: "480000",
               audioTrack: { audioIsDefault: true },
             },
           ],
@@ -772,8 +773,10 @@ describe("Provider parsers (offline synthetic fixtures)", () => {
     expect(parsed?.videos).toHaveLength(1);
     const v = parsed!.videos[0];
     expect(v.url).toBe("https://rr1.googlevideo.com/vid1080.mp4?range=0-4999999");
+    expect(v.contentLength).toBe(5_000_000);
+    expect(v.audioContentLength).toBe(480_000);
     expect(v.dashVariants?.map((d) => d.height)).toEqual([1080, 720]);
-    expect(v.audioUrl).toBe("https://rr1.googlevideo.com/aud140_main.m4a");
+    expect(v.audioUrl).toBe("https://rr1.googlevideo.com/aud140_main.m4a?range=0-479999");
     expect(v.fallbackUrl).toBe("https://rr1.googlevideo.com/prog360.mp4");
     expect(v.thumbnailUrl).toBe("https://i.ytimg.com/vi/abc/max.jpg");
     expect(v.hasAudio).toBe(true);
@@ -829,5 +832,100 @@ describe("Provider parsers (offline synthetic fixtures)", () => {
     expect(post.videos[0].fallbackUrl).toBe("https://rxddit.com/v/vid99.mp4");
     expect(post.videos[0].hasAudio).toBe(true);
     expect(post.notice).toBeUndefined();
+  });
+
+  it("extracts video thumbnailUrl across Facebook, Reddit, TikTok, Instagram, Threads, and Tumblr", () => {
+    const fbHtml = `
+      <meta property="og:title" content="Creator | Facebook" />
+      <meta property="og:description" content="Short reel" />
+      <meta property="og:image" content="https://scontent.example.fbcdn.net/v/t15.5256-10/thumb.jpg" />
+      <script type="application/json">{"short_form_video_context":{"playable_url":"https://video.example.fbcdn.net/reel.mp4","video_owner":{"name":"Creator"}}}</script>
+    `;
+    const fbPost = parseFacebookHtml(
+      fbHtml,
+      "https://www.facebook.com/reel/123/",
+      "https://www.facebook.com/reel/123/",
+    );
+    expect(fbPost?.videos[0].thumbnailUrl).toBe(
+      "https://scontent.example.fbcdn.net/v/t15.5256-10/thumb.jpg",
+    );
+
+    const fbOg = parseFacebookHtml(
+      '<meta property="og:title" content="Creator | Facebook" /><meta property="og:video" content="https://video.example.fbcdn.net/og.mp4" /><meta property="og:image" content="https://scontent.example.fbcdn.net/v/t15/og_thumb.jpg" />',
+      "https://www.facebook.com/reel/456/",
+      "https://www.facebook.com/reel/456/",
+    );
+    expect(fbOg?.videos[0].thumbnailUrl).toBe(
+      "https://scontent.example.fbcdn.net/v/t15/og_thumb.jpg",
+    );
+
+    const rdPost = parseRedditPostData(
+      {
+        id: "rthumb1",
+        is_video: true,
+        preview: {
+          images: [{ source: { url: "https://preview.redd.it/clip.jpg?auto=webp&amp;s=1" } }],
+        },
+        secure_media: {
+          reddit_video: { fallback_url: "https://v.redd.it/rthumb1/DASH_720.mp4" },
+        },
+      },
+      "https://redd.it/rthumb1",
+    );
+    expect(rdPost.videos[0].thumbnailUrl).toBe("https://preview.redd.it/clip.jpg?auto=webp&s=1");
+
+    const rdOg = parseRxdditOgHtml(
+      '<meta property="og:video" content="https://rxddit.com/clip.mp4" /><meta property="og:image" content="https://preview.redd.it/og.jpg" />',
+      "https://redd.it/rthumb2",
+      "rthumb2",
+    );
+    expect(rdOg?.videos[0].thumbnailUrl).toBe("https://preview.redd.it/og.jpg");
+
+    const ttHtml = `<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">{"__DEFAULT_SCOPE__":{"webapp.video-detail":{"itemInfo":{"itemStruct":{"id":"77","desc":"clip","author":{"uniqueId":"u"},"video":{"originCover":"https://p16.tiktokcdn.com/orig.jpg","playAddr":"https://v16.tiktokcdn.com/v.mp4"}}}}}}</script>`;
+    const ttPost = parseTikTokHtmlFallback(
+      ttHtml,
+      "https://www.tiktok.com/@u/video/77",
+      "https://www.tiktok.com/@u/video/77",
+    );
+    expect(ttPost?.videos[0].thumbnailUrl).toBe("https://p16.tiktokcdn.com/orig.jpg");
+
+    const igEmbed = parseInstagramEmbedHtml(
+      '<img class="EmbeddedMediaImage" src="https://scontent.cdninstagram.com/ig_thumb.jpg?a=1&amp;b=2" /><script>{"video_url":"https:\\/\\/scontent.cdninstagram.com\\/reel.mp4"}</script>',
+      "https://www.instagram.com/reel/IG1/",
+      "IG1",
+    );
+    expect(igEmbed?.videos[0].thumbnailUrl).toBe(
+      "https://scontent.cdninstagram.com/ig_thumb.jpg?a=1&b=2",
+    );
+
+    const igOg = parseInstagramProxyOg(
+      '<meta property="og:video" content="https://scontent.cdninstagram.com/r.mp4" /><meta property="og:image" content="https://scontent.cdninstagram.com/og.jpg" />',
+      "https://www.instagram.com/reel/IG2/",
+      "IG2",
+      "kkinstagram_og_fallback",
+    );
+    expect(igOg?.videos[0].thumbnailUrl).toBe("https://scontent.cdninstagram.com/og.jpg");
+
+    const thOg = parseThreadsHtml(
+      '<meta property="og:title" content="Bob (@bob) on Threads" /><meta property="og:video" content="https://scontent.cdninstagram.com/th.mp4" /><meta property="og:image" content="https://scontent.cdninstagram.com/th.jpg" />',
+      "https://www.threads.com/@bob/post/TH1",
+      "TH1",
+    );
+    expect(thOg?.videos[0].thumbnailUrl).toBe("https://scontent.cdninstagram.com/th.jpg");
+
+    const tbHtml = `<script>window['___INITIAL_STATE___'] = {"PeeprRoute":{"initialTimeline":{"objects":[{"objectType":"post","id":"101","blogName":"b","content":[{"type":"video","media":{"url":"https://va.media.tumblr.com/v.mp4","type":"video/mp4"},"poster":[{"url":"https://64.media.tumblr.com/poster.jpg"}]}]}]}}};</script>`;
+    const tbPost = parseTumblrHtml(
+      tbHtml,
+      "https://www.tumblr.com/b/101",
+      "https://www.tumblr.com/b/101",
+    );
+    expect(tbPost?.videos[0].thumbnailUrl).toBe("https://64.media.tumblr.com/poster.jpg");
+
+    const tbOg = parseTumblrHtml(
+      '<meta property="og:video" content="https://va.media.tumblr.com/og.mp4" /><meta property="og:image" content="https://64.media.tumblr.com/og.jpg" />',
+      "https://www.tumblr.com/b/102",
+      "https://www.tumblr.com/b/102",
+    );
+    expect(tbOg?.videos[0].thumbnailUrl).toBe("https://64.media.tumblr.com/og.jpg");
   });
 });

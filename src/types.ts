@@ -54,6 +54,7 @@ export interface DashVideoVariant {
   height?: number;
   bitrate?: number;
   codecs?: string;
+  contentLength?: number;
 }
 
 export interface MediaVideo {
@@ -65,6 +66,8 @@ export interface MediaVideo {
   height?: number;
   duration?: number;
   bitrate?: number;
+  contentLength?: number;
+  audioContentLength?: number;
   thumbnailUrl?: string;
   alt?: string;
   headers?: Record<string, string>;

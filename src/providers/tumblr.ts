@@ -65,11 +65,21 @@ function extractNpfMedia(content: unknown[]): {
     } else if (block.type === "video") {
       const media = block.media as Record<string, unknown> | undefined;
       const vidUrl = typeof media?.url === "string" ? media.url : undefined;
+      const posterArr = Array.isArray(block.poster) ? block.poster : [];
+      const posterEntry = posterArr.find(
+        (p): p is Record<string, unknown> =>
+          Boolean(p && typeof p === "object" && typeof (p as Record<string, unknown>).url === "string"),
+      );
+      const thumb =
+        posterEntry && typeof posterEntry.url === "string" && posterEntry.url.startsWith("http")
+          ? posterEntry.url
+          : undefined;
       if (vidUrl && vidUrl.startsWith("http")) {
         videos.push({
           url: vidUrl,
           width: typeof media?.width === "number" ? media.width : undefined,
           height: typeof media?.height === "number" ? media.height : undefined,
+          thumbnailUrl: thumb,
           mimeType: typeof media?.type === "string" ? media.type : "video/mp4",
           hasAudio: true,
         });
@@ -134,7 +144,7 @@ export function parseTumblrHtml(rawHtml: string, sourceUrl: string, finalUrl: st
 
   const videos: MediaVideo[] =
     ogVideo && ogVideo.startsWith("http")
-      ? [{ url: ogVideo, mimeType: "video/mp4", hasAudio: true }]
+      ? [{ url: ogVideo, thumbnailUrl: ogImages[0], mimeType: "video/mp4", hasAudio: true }]
       : [];
   const images: MediaImage[] = videos.length === 0 ? ogImages.map((u) => ({ url: u })) : [];
   return {

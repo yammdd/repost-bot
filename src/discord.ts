@@ -320,6 +320,7 @@ export function buildPostPayload(
 
   const noteParts: string[] = [];
   if (media.overflowNote) noteParts.push(media.overflowNote);
+  if (media.videoNotice) noteParts.push(media.videoNotice);
   if (post.notice) noteParts.push(`-# ${sanitizeText(post.notice)}`);
   const noticeBlock = noteParts.length > 0 ? truncate(noteParts.join("\n"), 300) : null;
 
@@ -516,6 +517,49 @@ export function buildPostPayload(
   return {
     flags: MESSAGE_FLAG_IS_COMPONENTS_V2,
     components: [container],
+    allowed_mentions: { parse: [] },
+  };
+}
+
+/** Build a standard (non-V2) message payload so Discord natively embeds YouTube's interactive player. */
+export function buildNativeYouTubePayload(
+  post: PostData,
+  options: {
+    requesterId: string;
+    spoiler: boolean;
+    translated?: boolean;
+    translationBadge?: string;
+  },
+): Record<string, unknown> {
+  const watchUrl = post.postId
+    ? `https://www.youtube.com/watch?v=${post.postId}`
+    : (post.permalinkUrl ?? post.finalUrl ?? post.sourceUrl);
+  const urlLine = options.spoiler ? `||${watchUrl}||` : watchUrl;
+
+  const lines: string[] = [];
+  if (options.translated && post.text) {
+    lines.push(truncate(sanitizeText(post.text), 1600));
+    if (options.translationBadge) {
+      lines.push(`-# ${sanitizeText(options.translationBadge)}`);
+    }
+  }
+  lines.push(urlLine);
+
+  return {
+    content: lines.join("\n"),
+    components: [
+      {
+        type: COMPONENT_ACTION_ROW,
+        components: [
+          {
+            type: COMPONENT_BUTTON,
+            style: BUTTON_SECONDARY,
+            label: "Delete",
+            custom_id: `${DELETE_CUSTOM_ID_PREFIX}${options.requesterId}`,
+          },
+        ],
+      },
+    ],
     allowed_mentions: { parse: [] },
   };
 }

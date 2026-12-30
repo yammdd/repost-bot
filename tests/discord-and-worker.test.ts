@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  buildNativeYouTubePayload,
   buildPostPayload,
   countComponents,
   MESSAGE_FLAG_IS_COMPONENTS_V2,
@@ -7,8 +8,8 @@ import {
   sumTextDisplayChars,
 } from "../src/discord.js";
 import worker from "../src/index.js";
-import { preparePostMedia } from "../src/media.js";
-import { getProvider } from "../src/providers/index.js";
+import { isIpLockedMediaUrl, preparePostMedia } from "../src/media.js";
+import { clearPostCache, getProvider } from "../src/providers/index.js";
 import type { Env, PostData } from "../src/types.js";
 import { buildSyntheticFragmentedMp4 } from "./helpers/mp4-fixture.js";
 
@@ -329,11 +330,11 @@ describe("Cloudflare Worker entrypoint", () => {
       PROXY_SIGNING_KEY: "test-signing-key",
     };
 
-    // Case 1: 4K video exceeds attachment cap on HEAD -> proxy original 4K URL (never fallback SD)
+    // Case 1: 4K video exceeds attachment cap on HEAD (but fits 48 MiB inline unfurl cap) -> proxy original 4K URL
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       new Response(null, {
         status: 200,
-        headers: { "content-length": String(50 * 1024 * 1024), "content-type": "video/mp4" },
+        headers: { "content-length": String(35 * 1024 * 1024), "content-type": "video/mp4" },
       }),
     );
     const post4k: PostData = {
@@ -470,5 +471,345 @@ describe("Cloudflare Worker entrypoint", () => {
     const fb = await preparePostMedia(dashPost, { env, origin: "https://bot.example.workers.dev" });
     expect(fb.files).toHaveLength(1);
     expect(fb.gallery[0].originalUrl).toBe("https://video.fbcdn.net/prog_sd.mp4");
+  });
+
+  it("identifies IP-locked googlevideo URLs without blocking normal CDNs", () => {
+    expect(
+      isIpLockedMediaUrl(
+        "https://rr4---sn-abc.googlevideo.com/videoplayback?expire=1&sparams=expire%2Cip%2Cid&ip=1.2.3.4",
+      ),
+    ).toBe(true);
+    expect(
+      isIpLockedMediaUrl(
+        "https://rr4---sn-abc.googlevideo.com/videoplayback?sparams=expire,ip,id",
+      ),
+    ).toBe(true);
+    expect(isIpLockedMediaUrl("https://video.twimg.com/vid/1080p.mp4")).toBe(false);
+    expect(isIpLockedMediaUrl("https://video.fhan18-1.fna.fbcdn.net/clip.mp4?ip=1.2.3.4")).toBe(false);
+  });
+
+  it("replaces oversized 5.5 GB Facebook Reel with attached thumbnail + size notice (no broken video URL)", async () => {
+    const env: Env = {
+      DISCORD_APP_ID: "111222333",
+      DISCORD_PUBLIC_KEY: "00".repeat(32),
+      PROXY_SIGNING_KEY: "test-signing-key",
+    };
+    const jpgBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    const bigReel: PostData = {
+      platform: "facebook",
+      sourceUrl: "https://www.facebook.com/reel/999/",
+      finalUrl: "https://www.facebook.com/reel/999/",
+      images: [],
+      videos: [
+        {
+          url: "https://video.fhan18-1.fna.fbcdn.net/hd.mp4",
+          fallbackUrl: "https://video.fhan18-1.fna.fbcdn.net/sd.mp4",
+          width: 768,
+          height: 480,
+          thumbnailUrl: "https://scontent.fhan18-1.fna.fbcdn.net/v/t15/thumb.jpg",
+          hasAudio: true,
+        },
+      ],
+      stats: {},
+      extractor: "facebook_reel_sjs",
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const u = String(input);
+      if (u.includes("hd.mp4") && init?.method === "HEAD") {
+        return new Response(null, { status: 200, headers: { "content-length": "5537173356" } });
+      }
+      if (u.includes("sd.mp4") && init?.method === "HEAD") {
+        return new Response(null, { status: 200, headers: { "content-length": "2624344491" } });
+      }
+      if (u.includes("thumb.jpg")) {
+        return new Response(jpgBytes, { status: 200, headers: { "content-type": "image/jpeg" } });
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    const media = await preparePostMedia(bigReel, { env, origin: "https://bot.example.workers.dev" });
+    expect(media.files).toHaveLength(1);
+    expect(media.files[0].name).toBe("img_1.jpg");
+    expect(media.gallery).toHaveLength(1);
+    expect(media.gallery[0]).toMatchObject({ kind: "image", mediaUrl: "attachment://img_1.jpg" });
+    expect(media.hdVideoLinks).toHaveLength(0);
+    expect(media.videoNotice).toContain("5.2 GB");
+    expect(media.videoNotice).toContain("exceeds Discord's inline playback limit");
+  });
+
+  it("falls back to attachable SD MP4 when primary HD video exceeds 48 MiB inline limit", async () => {
+    const env: Env = {
+      DISCORD_APP_ID: "111222333",
+      DISCORD_PUBLIC_KEY: "00".repeat(32),
+      PROXY_SIGNING_KEY: "test-signing-key",
+    };
+    const mp4Bytes = new Uint8Array([
+      0, 0, 0, 20, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0, 0, 0, 0, 0, 0, 0, 0,
+    ]);
+    const post: PostData = {
+      platform: "facebook",
+      sourceUrl: "https://www.facebook.com/reel/888/",
+      finalUrl: "https://www.facebook.com/reel/888/",
+      images: [],
+      videos: [
+        {
+          url: "https://video.fbcdn.net/hd_80mb.mp4",
+          fallbackUrl: "https://video.fbcdn.net/sd_5mb.mp4",
+          width: 1920,
+          height: 1080,
+          hasAudio: true,
+        },
+      ],
+      stats: {},
+      extractor: "facebook_reel_sjs",
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const u = String(input);
+      if (u.includes("hd_80mb.mp4") && init?.method === "HEAD") {
+        return new Response(null, { status: 200, headers: { "content-length": String(80 * 1024 * 1024) } });
+      }
+      if (u.includes("sd_5mb.mp4") && init?.method === "HEAD") {
+        return new Response(null, { status: 200, headers: { "content-length": String(5 * 1024 * 1024) } });
+      }
+      if (u.includes("sd_5mb.mp4")) {
+        return new Response(mp4Bytes, { status: 200, headers: { "content-type": "video/mp4" } });
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    const media = await preparePostMedia(post, { env, origin: "https://bot.example.workers.dev" });
+    expect(media.files).toHaveLength(1);
+    expect(media.files[0].name).toBe("vid_1.mp4");
+    expect(media.gallery[0]).toMatchObject({
+      kind: "video",
+      mediaUrl: "attachment://vid_1.mp4",
+      originalUrl: "https://video.fbcdn.net/sd_5mb.mp4",
+    });
+  });
+
+  it("builds native YouTube payloads (plain, spoiler, translated) without Components V2 flag", () => {
+    const ytPost: PostData = {
+      platform: "youtube",
+      sourceUrl: "https://youtu.be/zqUdZoCPZ_k",
+      finalUrl: "https://www.youtube.com/watch?v=zqUdZoCPZ_k",
+      postId: "zqUdZoCPZ_k",
+      text: "Translated title here",
+      images: [],
+      videos: [],
+      stats: {},
+      extractor: "youtube_innertube",
+    };
+
+    const plain = buildNativeYouTubePayload(ytPost, { requesterId: "99", spoiler: false });
+    expect(plain.flags).toBeUndefined();
+    expect(plain.content).toBe("https://www.youtube.com/watch?v=zqUdZoCPZ_k");
+    expect(JSON.stringify(plain.components)).toContain("repost:delete:99");
+
+    const spoilered = buildNativeYouTubePayload(ytPost, {
+      requesterId: "99",
+      spoiler: true,
+      translated: true,
+      translationBadge: "Translated to English",
+    });
+    expect(spoilered.flags).toBeUndefined();
+    expect(spoilered.content).toBe(
+      "Translated title here\n-# Translated to English\n||https://www.youtube.com/watch?v=zqUdZoCPZ_k||",
+    );
+  });
+
+  it("Worker /repost falls back to native YouTube embed on oversized YouTube video", async () => {
+    clearPostCache();
+    const keyPair = (await crypto.subtle.generateKey(
+      { name: "Ed25519" },
+      true,
+      ["sign", "verify"],
+    )) as CryptoKeyPair;
+    const pubHex = bytesToHex((await crypto.subtle.exportKey("raw", keyPair.publicKey)) as ArrayBuffer);
+    const env: Env = {
+      DISCORD_APP_ID: "111222333",
+      DISCORD_PUBLIC_KEY: pubHex,
+      PROXY_SIGNING_KEY: "test-signing-key",
+    };
+
+    let patchedBody: Record<string, unknown> | null = null;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const u = String(input);
+      if (u.includes("youtube.com/oembed")) {
+        return Response.json({
+          title: "Long Mix",
+          author_name: "DJ Demo",
+          author_url: "https://www.youtube.com/@djdemo",
+        });
+      }
+      if (u.includes("youtubei/v1/player")) {
+        return Response.json({
+          playabilityStatus: { status: "OK" },
+          videoDetails: {
+            title: "Long Mix",
+            author: "DJ Demo",
+            channelId: "UCdemo",
+            lengthSeconds: "2579",
+            viewCount: "214100",
+          },
+          streamingData: {
+            adaptiveFormats: [
+              {
+                itag: 137,
+                url: "https://rr4---sn-abc.googlevideo.com/videoplayback?sparams=expire%2Cip&ip=1.2.3.4",
+                mimeType: 'video/mp4; codecs="avc1.640028"',
+                width: 1920,
+                height: 1080,
+                bitrate: 4_000_000,
+                contentLength: "1396814453",
+              },
+              {
+                itag: 140,
+                url: "https://rr4---sn-abc.googlevideo.com/videoplayback?sparams=expire%2Cip&ip=1.2.3.4",
+                mimeType: 'audio/mp4; codecs="mp4a.40.2"',
+                bitrate: 128_000,
+                contentLength: "41731087",
+              },
+            ],
+          },
+        });
+      }
+      if (u.includes("discord.com/api/v10/webhooks/") && init?.method === "PATCH") {
+        patchedBody = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return new Response("{}", { status: 200 });
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    const { ctx, pending } = makeExecCtx();
+    const reqBody = JSON.stringify({
+      type: 2,
+      application_id: "111222333",
+      token: "tok-yt",
+      member: { user: { id: "77" } },
+      data: {
+        name: "repost",
+        type: 1,
+        options: [{ name: "url", type: 3, value: "https://youtu.be/zqUdZoCPZ_k" }],
+      },
+    });
+    const resp = await worker.fetch(
+      new Request("https://bot.workers.dev/", {
+        method: "POST",
+        headers: await signRequest(keyPair, reqBody),
+        body: reqBody,
+      }),
+      env,
+      ctx,
+    );
+    expect(resp.status).toBe(200);
+    await Promise.all(pending);
+
+    expect(patchedBody).not.toBeNull();
+    expect(patchedBody!.flags).toBeUndefined();
+    expect(patchedBody!.content).toBe("https://www.youtube.com/watch?v=zqUdZoCPZ_k");
+    expect(JSON.stringify(patchedBody!.components)).toContain("repost:delete:77");
+  });
+
+  it("never falls through to video-only DASH URL when Facebook DASH mux fails and fallback exceeds 48 MiB", async () => {
+    const env: Env = {
+      DISCORD_APP_ID: "111222333",
+      DISCORD_PUBLIC_KEY: "00".repeat(32),
+      PROXY_SIGNING_KEY: "test-signing-key",
+    };
+    const jpgBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    const dashReel: PostData = {
+      platform: "facebook",
+      sourceUrl: "https://www.facebook.com/reel/555/",
+      finalUrl: "https://www.facebook.com/reel/555/",
+      images: [],
+      videos: [
+        {
+          url: "https://video.fbcdn.net/dash_video_only.mp4",
+          audioUrl: "https://video.fbcdn.net/dash_audio_big.mp4",
+          fallbackUrl: "https://video.fbcdn.net/prog_80mb.mp4",
+          width: 1920,
+          height: 1080,
+          thumbnailUrl: "https://scontent.fbcdn.net/v/t15/dash_thumb.jpg",
+          hasAudio: true,
+        },
+      ],
+      stats: {},
+      extractor: "facebook_reel_sjs",
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const u = String(input);
+      if (u.includes("dash_audio_big.mp4") && init?.method === "HEAD") {
+        return new Response(null, { status: 200, headers: { "content-length": String(10 * 1024 * 1024) } });
+      }
+      if (u.includes("prog_80mb.mp4") && init?.method === "HEAD") {
+        return new Response(null, { status: 200, headers: { "content-length": String(80 * 1024 * 1024) } });
+      }
+      if (u.includes("dash_thumb.jpg")) {
+        return new Response(jpgBytes, { status: 200, headers: { "content-type": "image/jpeg" } });
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    const media = await preparePostMedia(dashReel, { env, origin: "https://bot.example.workers.dev" });
+    expect(media.files).toHaveLength(1);
+    expect(media.files[0].name).toBe("img_1.jpg");
+    expect(media.gallery).toHaveLength(1);
+    expect(media.gallery[0]).toMatchObject({ kind: "image", mediaUrl: "attachment://img_1.jpg" });
+    expect(media.hdVideoLinks).toHaveLength(0);
+    expect(media.videoNotice).toContain("80 MB");
+  });
+
+  it("uses duration * bitrate estimate to fall back to thumbnail when HEAD returns 405 on long video", async () => {
+    const env: Env = {
+      DISCORD_APP_ID: "111222333",
+      DISCORD_PUBLIC_KEY: "00".repeat(32),
+      PROXY_SIGNING_KEY: "test-signing-key",
+    };
+    const jpgBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    const longVideo: PostData = {
+      platform: "facebook",
+      sourceUrl: "https://www.facebook.com/reel/666/",
+      finalUrl: "https://www.facebook.com/reel/666/",
+      images: [],
+      videos: [
+        {
+          url: "https://video.fbcdn.net/long_head_blocked.mp4",
+          width: 1280,
+          height: 720,
+          duration: 2400,
+          bitrate: 1_000_000,
+          thumbnailUrl: "https://scontent.fbcdn.net/v/t15/long_thumb.jpg",
+          hasAudio: true,
+        },
+      ],
+      stats: {},
+      extractor: "facebook_reel_sjs",
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const u = String(input);
+      if (u.includes("long_head_blocked.mp4") && init?.method === "HEAD") {
+        return new Response(null, { status: 405 });
+      }
+      if (u.includes("long_head_blocked.mp4")) {
+        return new Response(new Uint8Array(1024), { status: 200, headers: { "content-type": "video/mp4" } });
+      }
+      if (u.includes("long_thumb.jpg")) {
+        return new Response(jpgBytes, { status: 200, headers: { "content-type": "image/jpeg" } });
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    const media = await preparePostMedia(longVideo, { env, origin: "https://bot.example.workers.dev" });
+    expect(media.files).toHaveLength(1);
+    expect(media.files[0].name).toBe("img_1.jpg");
+    expect(media.gallery).toHaveLength(1);
+    expect(media.gallery[0]).toMatchObject({ kind: "image", mediaUrl: "attachment://img_1.jpg" });
+    expect(media.hdVideoLinks).toHaveLength(0);
+    expect(media.videoNotice).toContain("exceeds Discord's inline playback limit");
+    expect(media.videoNotice).toContain("286 MB");
   });
 });

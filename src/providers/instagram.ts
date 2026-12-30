@@ -206,7 +206,12 @@ export function parseInstagramEmbedHtml(
   const userMatch = /class="UsernameText"[^>]*>([^<]+)<\/span>/i.exec(html);
 
   const videos: MediaVideo[] = videoMatch
-    ? [{ url: unescapeIgJsonUrl(videoMatch[1]), mimeType: "video/mp4", hasAudio: true }]
+    ? [{
+        url: unescapeIgJsonUrl(videoMatch[1]),
+        thumbnailUrl: imgMatch ? decodeHtmlEntities(imgMatch[1]) : undefined,
+        mimeType: "video/mp4",
+        hasAudio: true,
+      }]
     : [];
   const images: MediaImage[] =
     videos.length === 0 && imgMatch ? [{ url: decodeHtmlEntities(imgMatch[1]) }] : [];
@@ -294,7 +299,7 @@ export function parseInstagramProxyOg(
 
   const videos: MediaVideo[] =
     ogVideo && ogVideo.startsWith("http")
-      ? [{ url: ogVideo, mimeType: "video/mp4", hasAudio: true }]
+      ? [{ url: ogVideo, thumbnailUrl: ogImages[0], mimeType: "video/mp4", hasAudio: true }]
       : [];
   const images: MediaImage[] = videos.length === 0 ? ogImages.map((u) => ({ url: u })) : [];
 

@@ -195,4 +195,39 @@ describe("HMAC-signed media stream proxy", () => {
     const expResp = await handleMediaProxy(new Request(expired), TEST_ENV);
     expect(expResp.status).toBe(410);
   });
+
+  it("falls back from HEAD 403 to GET Range: bytes=0-0 and parses total content-length", async () => {
+    const secret = await resolveProxySecret(TEST_ENV);
+    const signed = await signProxyUrl({
+      origin: "https://bot.example.workers.dev",
+      targetUrl: "https://video.twimg.com/head-blocked.mp4",
+      filename: "vid_1.mp4",
+      ttlSeconds: 300,
+      secret,
+    });
+
+    vi.restoreAllMocks();
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(null, { status: 403 }))
+      .mockResolvedValueOnce(
+        new Response(new Uint8Array([0]), {
+          status: 206,
+          headers: {
+            "content-type": "video/mp4",
+            "content-range": "bytes 0-0/123456",
+          },
+        }),
+      );
+
+    const resp = await handleMediaProxy(new Request(signed, { method: "HEAD" }), TEST_ENV);
+    expect(resp.status).toBe(200);
+    expect(resp.headers.get("content-length")).toBe("123456");
+    expect(resp.headers.get("content-type")).toBe("video/mp4");
+    expect(resp.body).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const retryInit = fetchMock.mock.calls[1][1] as RequestInit;
+    expect(retryInit.method).toBe("GET");
+    expect((retryInit.headers as Headers).get("range")).toBe("bytes=0-0");
+  });
 });

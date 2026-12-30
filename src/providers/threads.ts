@@ -294,7 +294,12 @@ export function parseThreadsHtml(
   const parsedTitle = parseThreadsOgTitle(first["og:title"]);
   const videos: MediaVideo[] =
     ogVideo && ogVideo.startsWith("http")
-      ? [{ url: ogVideo, mimeType: "video/mp4", hasAudio: true }]
+      ? [{
+          url: ogVideo,
+          thumbnailUrl: ogImage && ogImage.startsWith("http") ? ogImage : undefined,
+          mimeType: "video/mp4",
+          hasAudio: true,
+        }]
       : [];
   const images: MediaImage[] =
     videos.length === 0 && ogImage && ogImage.startsWith("http") ? [{ url: ogImage }] : [];

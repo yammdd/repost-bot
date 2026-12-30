@@ -564,6 +564,7 @@ function applyDashUpgrade(
   videos: MediaVideo[],
   dash: { videos: DashVideoVariant[]; audioUrl?: string },
   duration?: number,
+  thumbnailUrl?: string,
 ): void {
   if (dash.videos.length === 0 || !dash.audioUrl) return;
   const top = dash.videos[0];
@@ -576,6 +577,7 @@ function applyDashUpgrade(
       height: top.height,
       bitrate: top.bitrate,
       duration,
+      thumbnailUrl,
       mimeType: "video/mp4",
       hasAudio: true,
     });
@@ -600,9 +602,12 @@ function applyDashUpgrade(
         height: top.height ?? current.height,
         bitrate: top.bitrate ?? current.bitrate,
         duration: current.duration ?? duration,
+        thumbnailUrl: current.thumbnailUrl ?? thumbnailUrl,
         mimeType: "video/mp4",
         hasAudio: true,
       };
+    } else if (!current.thumbnailUrl && thumbnailUrl) {
+      videos[0] = { ...current, thumbnailUrl };
     }
   }
 }
@@ -1075,6 +1080,23 @@ function extractAvatarFromRawHtml(rawHtml: string): string | undefined {
   return /scontent|fbcdn\.net/i.test(candidate) ? candidate : undefined;
 }
 
+function extractThumbnailFromRawHtml(rawHtml: string): string | undefined {
+  const thumbMatch =
+    /"preferred_thumbnail"\s*:\s*\{\s*"image"\s*:\s*\{\s*"uri"\s*:\s*"(https:[^"]+)"/.exec(rawHtml);
+  if (thumbMatch?.[1]) {
+    const candidate = decodeHtmlEntities(
+      thumbMatch[1].replace(/\\\//g, "/").replace(/\\u0026/g, "&"),
+    );
+    if (candidate.startsWith("http")) return candidate;
+  }
+  const { first } = extractMetaTags(rawHtml);
+  const ogImage = first["og:image"];
+  if (!ogImage || !ogImage.startsWith("http")) return undefined;
+  const isProfilePic =
+    /\/t39\.30808-1\//i.test(ogImage) && (first["twitter:card"] ?? "").toLowerCase() === "summary";
+  return isProfilePic ? undefined : ogImage;
+}
+
 function parseReelNode(
   node: Record<string, unknown>,
   rawHtml: string,
@@ -1144,16 +1166,21 @@ function parseReelNode(
   const views = sfvc.video_view_count ?? video.video_view_count ?? video.play_count ?? sfvc.play_count;
 
   const videos: MediaVideo[] = [];
+  const htmlThumb = extractThumbnailFromRawHtml(rawHtml);
   const extractedVid =
     (playbackVideo ? extractBestVideo(playbackVideo) : null) ??
     extractBestVideo(video) ??
     extractBestVideo(sfvc);
   if (extractedVid) {
+    if (!extractedVid.thumbnailUrl && htmlThumb) {
+      extractedVid.thumbnailUrl = htmlThumb;
+    }
     videos.push(extractedVid);
   } else if (rawVideos.hd || rawVideos.sd) {
     videos.push({
       url: (rawVideos.hd ?? rawVideos.sd) as string,
       fallbackUrl: rawVideos.hd && rawVideos.sd ? rawVideos.sd : undefined,
+      thumbnailUrl: htmlThumb,
       mimeType: "video/mp4",
       hasAudio: true,
     });
@@ -1257,19 +1284,24 @@ export function parseFacebookHtml(
   if (candidates.length > 0) {
     candidates.sort((a, b) => b.score - a.score);
     const post = parseStoryNode(candidates[0].story, sourceUrl, finalUrl);
+    const htmlThumb = extractThumbnailFromRawHtml(rawHtml);
     if (post.videos.length === 0 && (mergedRawVideos.hd || mergedRawVideos.sd)) {
       post.videos.push({
         url: (mergedRawVideos.hd ?? mergedRawVideos.sd) as string,
         fallbackUrl: mergedRawVideos.hd && mergedRawVideos.sd ? mergedRawVideos.sd : undefined,
+        thumbnailUrl: htmlThumb,
         mimeType: "video/mp4",
         hasAudio: true,
       });
     } else {
       upgradeSdVideosWithPageHd(post.videos, pageVideos, pageHdSet);
+      for (const v of post.videos) {
+        if (!v.thumbnailUrl && htmlThumb) v.thumbnailUrl = htmlThumb;
+      }
     }
     const targetVideoId = extractTargetVideoId(finalUrl, post.postId);
     const dash = extractDashStreams(payloads, rawHtml, targetVideoId, candidates[0].story);
-    applyDashUpgrade(post.videos, dash, extractDurationSeconds(payloads, candidates[0].story));
+    applyDashUpgrade(post.videos, dash, extractDurationSeconds(payloads, candidates[0].story), htmlThumb);
     return post;
   }
 
@@ -1283,7 +1315,8 @@ export function parseFacebookHtml(
     upgradeSdVideosWithPageHd(reel.videos, pageVideos, pageHdSet);
     const targetVideoId = extractTargetVideoId(finalUrl, reel.postId);
     const dash = extractDashStreams(payloads, rawHtml, targetVideoId, reelCandidates[0].node);
-    applyDashUpgrade(reel.videos, dash, extractDurationSeconds(payloads, reelCandidates[0].node));
+    const htmlThumb = extractThumbnailFromRawHtml(rawHtml);
+    applyDashUpgrade(reel.videos, dash, extractDurationSeconds(payloads, reelCandidates[0].node), htmlThumb);
     if (reel.text || reel.videos.length > 0) {
       return reel;
     }
@@ -1310,16 +1343,21 @@ export function parseFacebookHtml(
   );
   const htmlAvatar = extractAvatarFromRawHtml(rawHtml);
   const authorAvatar = isProfilePic ? (htmlAvatar ?? ogImage) : htmlAvatar;
+  const nonProfileOgImage = ogImage && ogImage.startsWith("http") && !isProfilePic ? ogImage : undefined;
   const videoUrl = mergedRawVideos.hd ?? ogVideo ?? mergedRawVideos.sd;
   const videos: MediaVideo[] =
     videoUrl && videoUrl.startsWith("http")
-      ? [{ url: videoUrl, fallbackUrl: mergedRawVideos.sd !== videoUrl ? mergedRawVideos.sd : undefined, mimeType: "video/mp4", hasAudio: true }]
+      ? [{
+          url: videoUrl,
+          fallbackUrl: mergedRawVideos.sd !== videoUrl ? mergedRawVideos.sd : undefined,
+          thumbnailUrl: nonProfileOgImage,
+          mimeType: "video/mp4",
+          hasAudio: true,
+        }]
       : [];
-  applyDashUpgrade(videos, ogDash, extractDurationSeconds(payloads));
+  applyDashUpgrade(videos, ogDash, extractDurationSeconds(payloads), nonProfileOgImage);
   const images: MediaImage[] =
-    videos.length === 0 && ogImage && ogImage.startsWith("http") && !isProfilePic
-      ? [{ url: ogImage }]
-      : [];
+    videos.length === 0 && nonProfileOgImage ? [{ url: nonProfileOgImage }] : [];
 
   return {
     platform: "facebook",

@@ -217,6 +217,21 @@ async function fetchRedditDashStreams(redditVideo: Record<string, unknown>): Pro
   return undefined;
 }
 
+function extractRedditThumbnail(post: Record<string, unknown>): string | undefined {
+  const previewImages = (post.preview as Record<string, unknown> | undefined)?.images;
+  if (Array.isArray(previewImages) && previewImages[0] && typeof previewImages[0] === "object") {
+    const srcUrl = ((previewImages[0] as Record<string, unknown>).source as Record<string, unknown> | undefined)
+      ?.url;
+    if (typeof srcUrl === "string" && srcUrl.startsWith("http")) {
+      return decodeHtmlEntities(srcUrl);
+    }
+  }
+  if (typeof post.thumbnail === "string" && post.thumbnail.startsWith("http")) {
+    return decodeHtmlEntities(post.thumbnail);
+  }
+  return undefined;
+}
+
 export function parseRedditPostData(
   post: Record<string, unknown>,
   sourceUrl: string,
@@ -253,6 +268,7 @@ export function parseRedditPostData(
     const width = typeof redditVideo?.width === "number" ? redditVideo.width : undefined;
     const height = typeof redditVideo?.height === "number" ? redditVideo.height : undefined;
     const duration = typeof redditVideo?.duration === "number" ? redditVideo.duration : undefined;
+    const thumbnailUrl = extractRedditThumbnail(post);
 
     if (dashStreams && dashStreams.videos.length > 0 && dashStreams.audioUrl) {
       const top = dashStreams.videos[0];
@@ -265,6 +281,7 @@ export function parseRedditPostData(
         height: top.height ?? height,
         bitrate: top.bitrate,
         duration,
+        thumbnailUrl,
         mimeType: "video/mp4",
         hasAudio: true,
       });
@@ -275,6 +292,7 @@ export function parseRedditPostData(
         width,
         height,
         duration,
+        thumbnailUrl,
         mimeType: "video/mp4",
         hasAudio: true,
       });
@@ -284,6 +302,7 @@ export function parseRedditPostData(
         width,
         height,
         duration,
+        thumbnailUrl,
         mimeType: "video/mp4",
         hasAudio: false,
       });
@@ -356,7 +375,7 @@ export function parseRxdditOgHtml(html: string, sourceUrl: string, postId?: stri
   if (!ogVideo && ogImages.length === 0 && !desc) return null;
 
   const videos: MediaVideo[] = ogVideo && ogVideo.startsWith("http")
-    ? [{ url: ogVideo, mimeType: "video/mp4", hasAudio: true }]
+    ? [{ url: ogVideo, thumbnailUrl: ogImages[0], mimeType: "video/mp4", hasAudio: true }]
     : [];
   const images: MediaImage[] =
     videos.length === 0 ? ogImages.map((u) => ({ url: u })) : [];

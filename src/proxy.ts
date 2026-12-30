@@ -260,6 +260,7 @@ export async function handleMediaProxy(
 
   let current = targetUrl;
   let upstream: Response | null = null;
+  let headFallbackTotalBytes: string | null = null;
   for (let hop = 0; hop <= 4; hop++) {
     if (!isSafePublicUrl(current)) {
       return new Response("Blocked unsafe upstream redirect", { status: 403 });
@@ -269,7 +270,7 @@ export async function handleMediaProxy(
       headers: upstreamHeaders,
       redirect: "manual",
       signal: AbortSignal.timeout(25_000),
-      cf: { cacheTtl: 3600, cacheEverything: true },
+      cf: { cacheEverything: true, cacheTtlByStatus: { "200-299": 3600, "400-599": 0 } },
     } as RequestInit);
 
     if (
@@ -287,6 +288,32 @@ export async function handleMediaProxy(
       current = new URL(location, current).toString();
       continue;
     }
+
+    if (request.method === "HEAD" && (resp.status === 403 || resp.status === 405)) {
+      const rangeHeaders = new Headers(upstreamHeaders);
+      rangeHeaders.set("Range", "bytes=0-0");
+      const retryResp = await fetch(current, {
+        method: "GET",
+        headers: rangeHeaders,
+        redirect: "manual",
+        signal: AbortSignal.timeout(25_000),
+      });
+      await retryResp.body?.cancel().catch(() => {});
+      if (retryResp.status === 206 || retryResp.status === 200) {
+        const cr = retryResp.headers.get("content-range") ?? "";
+        const m = /\/(\d+)$/.exec(cr.trim());
+        headFallbackTotalBytes = m?.[1] ?? retryResp.headers.get("content-length");
+        const synthHeaders = new Headers();
+        for (const h of ["content-type", "etag", "last-modified"] as const) {
+          const v = retryResp.headers.get(h);
+          if (v) synthHeaders.set(h, v);
+        }
+        if (headFallbackTotalBytes) synthHeaders.set("content-length", headFallbackTotalBytes);
+        upstream = new Response(null, { status: 200, headers: synthHeaders });
+        break;
+      }
+    }
+
     upstream = resp;
     break;
   }

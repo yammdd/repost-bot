@@ -133,6 +133,13 @@ export function parseTikTokHtmlFallback(html: string, sourceUrl: string, finalUr
       }
       const videos: MediaVideo[] = [];
       if (images.length === 0) {
+        const ssrThumb =
+          (typeof video.originCover === "string" && video.originCover.startsWith("http")
+            ? video.originCover
+            : undefined) ??
+          (typeof video.cover === "string" && video.cover.startsWith("http")
+            ? video.cover
+            : undefined);
         const bitrateInfo = Array.isArray(video.bitrateInfo) ? video.bitrateInfo : [];
         const ranked = bitrateInfo
           .map((raw) => {
@@ -162,6 +169,7 @@ export function parseTikTokHtmlFallback(html: string, sourceUrl: string, finalUr
             height: best.height || undefined,
             bitrate: best.bitrate || undefined,
             duration: typeof video.duration === "number" ? video.duration : undefined,
+            thumbnailUrl: ssrThumb,
             headers: { Referer: "https://www.tiktok.com/" },
             mimeType: "video/mp4",
             hasAudio: true,
@@ -174,6 +182,7 @@ export function parseTikTokHtmlFallback(html: string, sourceUrl: string, finalUr
               width: typeof video.width === "number" ? video.width : undefined,
               height: typeof video.height === "number" ? video.height : undefined,
               duration: typeof video.duration === "number" ? video.duration : undefined,
+              thumbnailUrl: ssrThumb,
               headers: { Referer: "https://www.tiktok.com/" },
               mimeType: "video/mp4",
               hasAudio: true,

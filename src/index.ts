@@ -10,6 +10,7 @@ import {
   handleAiModalSubmit,
 } from "./config-ui.js";
 import {
+  buildNativeYouTubePayload,
   buildPostPayload,
   canUserDeletePost,
   DELETE_CUSTOM_ID_PREFIX,
@@ -20,6 +21,7 @@ import {
   INTERACTION_MODAL_SUBMIT,
   INTERACTION_PING,
   MESSAGE_FLAG_EPHEMERAL,
+  patchOriginalMessage,
   RESPONSE_CHANNEL_MESSAGE,
   RESPONSE_DEFERRED_CHANNEL_MESSAGE,
   RESPONSE_DEFERRED_UPDATE_MESSAGE,
@@ -260,6 +262,33 @@ async function processRepost(
       translationBadge = trResult.badge;
     }
 
+    const hasPlayableVideo =
+      media.files.some((f) => f.contentType.startsWith("video/")) ||
+      media.gallery.some((g) => g.kind === "video");
+
+    if (postToRender.platform === "youtube" && !hasPlayableVideo) {
+      const nativePayload = buildNativeYouTubePayload(postToRender, {
+        requesterId,
+        spoiler: link.spoiler,
+        translated: Boolean(trResult?.translated),
+        translationBadge,
+      });
+      const nativeResp = await patchOriginalMessage(appId, token, nativePayload);
+      if (!nativeResp.ok) {
+        console.error(
+          "Discord native YouTube PATCH @original failed",
+          nativeResp.status,
+          await nativeResp.text().catch(() => ""),
+        );
+        await sendEphemeralErrorAfterDefer(
+          appId,
+          token,
+          "Discord rejected the rendered post. Try opening the original link directly.",
+        );
+      }
+      return;
+    }
+
     const payload = buildPostPayload(postToRender, media, {
       requesterId,
       spoiler: link.spoiler,
@@ -275,6 +304,19 @@ async function processRepost(
       media.proxyFallbacks,
     );
     if (!resp.ok) {
+      if (resp.status === 413 && postToRender.platform === "youtube") {
+        const nativeResp = await patchOriginalMessage(
+          appId,
+          token,
+          buildNativeYouTubePayload(postToRender, {
+            requesterId,
+            spoiler: link.spoiler,
+            translated: Boolean(trResult?.translated),
+            translationBadge,
+          }),
+        );
+        if (nativeResp.ok) return;
+      }
       console.error("Discord PATCH @original failed", resp.status, await resp.text().catch(() => ""));
       await sendEphemeralErrorAfterDefer(
         appId,

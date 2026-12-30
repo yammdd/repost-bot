@@ -182,6 +182,7 @@ export function parseYouTubePlayerResponse(
     const w = parsePositiveNumber(f.width);
     const h = parsePositiveNumber(f.height);
     const bitrate = parsePositiveNumber(f.bitrate ?? f.averageBitrate);
+    const contentLength = parsePositiveNumber(f.contentLength);
     const key = `${w ?? 0}x${h ?? 0}`;
     const existing = videoMap.get(key);
     if (!existing || (bitrate ?? 0) > (existing.bitrate ?? 0)) {
@@ -192,6 +193,7 @@ export function parseYouTubePlayerResponse(
         height: h,
         bitrate,
         codecs: parseCodec(f.mimeType),
+        contentLength,
       });
     }
   }
@@ -226,6 +228,7 @@ export function parseYouTubePlayerResponse(
   const bestAudioUrl = bestAudio?.url
     ? appendFullRangeParam(bestAudio.url, bestAudio.contentLength)
     : undefined;
+  const bestAudioContentLength = parsePositiveNumber(bestAudio?.contentLength);
   const bestProg = progressive[0];
 
   const details = (player.videoDetails ?? {}) as Record<string, unknown>;
@@ -248,6 +251,8 @@ export function parseYouTubePlayerResponse(
       width: top.width,
       height: top.height,
       bitrate: top.bitrate,
+      contentLength: top.contentLength,
+      audioContentLength: bestAudioContentLength,
       duration,
       thumbnailUrl: thumb,
       headers: reqHeaders,
@@ -260,6 +265,7 @@ export function parseYouTubePlayerResponse(
       width: parsePositiveNumber(bestProg.width),
       height: parsePositiveNumber(bestProg.height),
       bitrate: parsePositiveNumber(bestProg.bitrate ?? bestProg.averageBitrate),
+      contentLength: parsePositiveNumber(bestProg.contentLength),
       duration,
       thumbnailUrl: thumb,
       headers: reqHeaders,

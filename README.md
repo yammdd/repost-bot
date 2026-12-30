@@ -103,7 +103,7 @@
 | **Pixiv** | `pixiv.net/artworks/*` | Multi-page original artworks with `Referer` proxying, NSFW flags, and Ugoira cover notice (Ajax API + Phixiv fallback) |
 | **Twitch Clips** | `clips.twitch.tv`, `twitch.tv/*/clip/*` | Signed MP4 clips up to 4K60 via public GraphQL (`VideoAccessToken_Clip`) |
 | **Tumblr** | `tumblr.com`, `*.tumblr.com/post/*` | Highest-resolution NPF images and MP4 video (`___INITIAL_STATE___` + OG fallback) |
-| **YouTube** | `youtube.com/watch`, `/shorts/`, `youtu.be` | oEmbed metadata with `maxresdefault` thumbnail; optional `COBALT_API_URL` enables muxed video up to maximum available resolution |
+| **YouTube** | `youtube.com/watch`, `/shorts/`, `youtu.be` | Short clips and Shorts mux directly via InnerTube + pure-TS MP4 muxer; long or blocked videos use Discord's native playable YouTube player (or optional `COBALT_API_URL`) |
 
 ---
 
@@ -191,7 +191,7 @@ Note on presence: HTTP-based Discord apps do not maintain a WebSocket Gateway se
 ## Limitations
 
 - **Public posts only:** Private profiles, friends-only posts, and closed groups cannot be fetched without authentication.
-- **Split DASH streams:** YouTube video streams and certain Reddit videos require an external muxer (`COBALT_API_URL` for YouTube; `rxddit` fallback for Reddit). Pixiv Ugoira displays the original cover frame.
+- **Oversized & split DASH streams:** Videos over Discord's ~48 MiB inline playback ceiling display an attached preview thumbnail instead of a broken embed (except YouTube, which falls back to Discord's native interactive player). Pixiv Ugoira displays the original cover frame.
 - **Aggressive datacenter rate limits:** Instagram, Facebook, and Threads occasionally return login walls to hosting IP ranges; setting optional `IG_COOKIE` or `FB_COOKIE` improves success rates.
 
 ---
