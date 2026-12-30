@@ -341,6 +341,22 @@ export async function preparePostMedia(
         if (!v.audioUrl || !isSafePublicUrl(v.audioUrl)) return "failed";
         const probeCap = Math.min(singleCap, remaining);
         if (probeCap < 300_000) return "failed";
+        const audioCap = Math.min(4 * 1024 * 1024, probeCap - 200_000);
+        if (audioCap < 50_000) return "failed";
+
+        // Fast HEAD probe avoids pulling 4 MB of audio from long mixes that cannot fit in 19.5 MiB.
+        const audioHeadTimeout = capTimeout(4_000);
+        if (audioHeadTimeout >= 1_500) {
+          try {
+            const head = await safeHead(v.audioUrl, reqHeaders, audioHeadTimeout);
+            if (head.status >= 200 && head.status < 300 && head.contentLength !== null) {
+              if (head.contentLength > audioCap) return "failed";
+            }
+          } catch (err) {
+            if (err instanceof CrawlError && err.reason === "too_large") return "failed";
+          }
+        }
+
         const audioTimeout = capTimeout(12_000);
         if (audioTimeout < 2_500) return "failed";
 
@@ -348,7 +364,7 @@ export async function preparePostMedia(
         try {
           const audioResp = await safeFetch(v.audioUrl, {
             headers: reqHeaders,
-            maxBytes: Math.min(4 * 1024 * 1024, probeCap - 200_000),
+            maxBytes: audioCap,
             timeoutMs: audioTimeout,
           });
           if (audioResp.status !== 200 || !detectVideoFormat(audioResp.bytes)) return "failed";
@@ -450,7 +466,8 @@ export async function preparePostMedia(
       }
 
       if (!attached) {
-        const proxyTarget = res === "failed" && fallbackUrl ? fallbackUrl : v.url;
+        const usedFallback = res === "failed" && Boolean(fallbackUrl);
+        const proxyTarget = usedFallback && fallbackUrl ? fallbackUrl : v.url;
         if (isSafePublicUrl(proxyTarget)) {
           const filename = `${stem}.mp4`;
           const target = await buildSignedOrDirectUrl(proxyTarget, filename, ctx, secret, referer);
@@ -462,12 +479,14 @@ export async function preparePostMedia(
             isProxied: target.isProxied,
             originalUrl: proxyTarget,
           });
-          const shortSide = v.width && v.height ? Math.min(v.width, v.height) : v.height;
           let baseLabel = "Original Video";
-          if (shortSide && shortSide >= 2160) baseLabel = `4K Video (${shortSide}p)`;
-          else if (shortSide && shortSide >= 1440) baseLabel = `2K Video (${shortSide}p)`;
-          else if (shortSide && shortSide >= 720) baseLabel = `HD Video (${shortSide}p)`;
-          else if (shortSide && shortSide > 0) baseLabel = `Video (${shortSide}p)`;
+          if (!usedFallback) {
+            const shortSide = v.width && v.height ? Math.min(v.width, v.height) : v.height;
+            if (shortSide && shortSide >= 2160) baseLabel = `4K Video (${shortSide}p)`;
+            else if (shortSide && shortSide >= 1440) baseLabel = `2K Video (${shortSide}p)`;
+            else if (shortSide && shortSide >= 720) baseLabel = `HD Video (${shortSide}p)`;
+            else if (shortSide && shortSide > 0) baseLabel = `Video (${shortSide}p)`;
+          }
           const label =
             videos.length > 1
               ? baseLabel.replace("Video", `Video ${videoIdx}`)

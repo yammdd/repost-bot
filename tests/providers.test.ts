@@ -4,7 +4,11 @@ import { facebookProvider, parseFacebookHtml } from "../src/providers/facebook.j
 import { extractFirstSupportedLink, resolveLink } from "../src/providers/index.js";
 import { parseInstagramEmbedHtml, parseInstagramProxyOg } from "../src/providers/instagram.js";
 import { parsePixivAjaxPayload } from "../src/providers/pixiv.js";
-import { parseRedditPostData, parseRxdditOgHtml } from "../src/providers/reddit.js";
+import {
+  parseRedditDashMpd,
+  parseRedditPostData,
+  parseRxdditOgHtml,
+} from "../src/providers/reddit.js";
 import { parseThreadsHtml } from "../src/providers/threads.js";
 import { parseTikTokHtmlFallback, parseTikWmResponse } from "../src/providers/tiktok.js";
 import { parseTumblrHtml } from "../src/providers/tumblr.js";
@@ -14,7 +18,7 @@ import {
   selectBestTwitterVideoVariant,
   upgradeTwitterImageUrl,
 } from "../src/providers/twitter.js";
-import { parseYouTubeOEmbed } from "../src/providers/youtube.js";
+import { parseYouTubeOEmbed, parseYouTubePlayerResponse } from "../src/providers/youtube.js";
 
 describe("Multi-platform routing & Context Menu extraction", () => {
   it("routes all 11 supported platforms and handles spoiler/angle wrappers", () => {
@@ -664,5 +668,166 @@ describe("Provider parsers (offline synthetic fixtures)", () => {
     );
     expect(withCobalt.videos[0].url).toBe("https://cobalt.example/tunnel.mp4");
     expect(withCobalt.notice).toBeUndefined();
+  });
+
+  it("YouTube: extracts direct InnerTube AVC1 DASH variants, default AAC audio, and progressive fallback", () => {
+    const blocked = parseYouTubePlayerResponse(
+      { playabilityStatus: { status: "LOGIN_REQUIRED" } },
+      "https://youtu.be/dQw4w9WgXcQ",
+      "dQw4w9WgXcQ",
+      false,
+      "TestUA",
+    );
+    expect(blocked).toBeNull();
+
+    const parsed = parseYouTubePlayerResponse(
+      {
+        playabilityStatus: { status: "OK" },
+        videoDetails: {
+          title: "Sample Clip",
+          author: "Creator",
+          channelId: "UC12345",
+          lengthSeconds: "30",
+          viewCount: "12345",
+          thumbnail: {
+            thumbnails: [
+              { url: "https://i.ytimg.com/vi/abc/hq.jpg", width: 480, height: 360 },
+              { url: "https://i.ytimg.com/vi/abc/max.jpg", width: 1280, height: 720 },
+            ],
+          },
+        },
+        streamingData: {
+          formats: [
+            {
+              itag: 18,
+              url: "https://rr1.googlevideo.com/prog360.mp4",
+              mimeType: 'video/mp4; codecs="avc1.42001E, mp4a.40.2"',
+              width: 640,
+              height: 360,
+              bitrate: 500_000,
+            },
+          ],
+          adaptiveFormats: [
+            {
+              itag: 136,
+              url: "https://rr1.googlevideo.com/vid720.mp4",
+              mimeType: 'video/mp4; codecs="avc1.4d401f"',
+              width: 1280,
+              height: 720,
+              bitrate: 1_500_000,
+            },
+            {
+              itag: 137,
+              url: "https://rr1.googlevideo.com/vid1080.mp4",
+              mimeType: 'video/mp4; codecs="avc1.640028"',
+              width: 1920,
+              height: 1080,
+              bitrate: 3_000_000,
+              contentLength: "5000000",
+            },
+            {
+              itag: 399,
+              url: "https://rr1.googlevideo.com/vid1080_av1.mp4",
+              mimeType: 'video/mp4; codecs="av01.0.08M.08"',
+              width: 1920,
+              height: 1080,
+              bitrate: 2_000_000,
+            },
+            {
+              itag: 140,
+              url: "https://rr1.googlevideo.com/aud140_alt.m4a",
+              mimeType: 'audio/mp4; codecs="mp4a.40.2"',
+              bitrate: 130_000,
+              audioTrack: { audioIsDefault: false },
+            },
+            {
+              itag: 140,
+              url: "https://rr1.googlevideo.com/aud140_drc.m4a",
+              mimeType: 'audio/mp4; codecs="mp4a.40.2"',
+              bitrate: 130_000,
+              isDrc: true,
+              audioTrack: { audioIsDefault: true },
+            },
+            {
+              itag: 140,
+              url: "https://rr1.googlevideo.com/aud140_main.m4a",
+              mimeType: 'audio/mp4; codecs="mp4a.40.2"',
+              bitrate: 128_000,
+              audioTrack: { audioIsDefault: true },
+            },
+          ],
+        },
+      },
+      "https://youtube.com/shorts/dQw4w9WgXcQ",
+      "dQw4w9WgXcQ",
+      true,
+      "TestUA",
+    );
+
+    expect(parsed).not.toBeNull();
+    expect(parsed?.extractor).toBe("youtube_innertube");
+    expect(parsed?.authorName).toBe("Creator");
+    expect(parsed?.authorUrl).toBe("https://www.youtube.com/channel/UC12345");
+    expect(parsed?.stats.views).toBe(12345);
+    expect(parsed?.videos).toHaveLength(1);
+    const v = parsed!.videos[0];
+    expect(v.url).toBe("https://rr1.googlevideo.com/vid1080.mp4?range=0-4999999");
+    expect(v.dashVariants?.map((d) => d.height)).toEqual([1080, 720]);
+    expect(v.audioUrl).toBe("https://rr1.googlevideo.com/aud140_main.m4a");
+    expect(v.fallbackUrl).toBe("https://rr1.googlevideo.com/prog360.mp4");
+    expect(v.thumbnailUrl).toBe("https://i.ytimg.com/vi/abc/max.jpg");
+    expect(v.hasAudio).toBe(true);
+  });
+
+  it("Reddit: parses DASHPlaylist.mpd and attaches audioUrl + variants for direct muxing", () => {
+    const mpd = `
+      <MPD>
+        <Period>
+          <AdaptationSet contentType="video" mimeType="video/mp4">
+            <Representation width="640" height="360" bandwidth="800000" codecs="avc1.4d401e">
+              <BaseURL>DASH_360.mp4</BaseURL>
+            </Representation>
+            <Representation width="1920" height="1080" bandwidth="4500000" codecs="avc1.640028">
+              <BaseURL>DASH_1080.mp4</BaseURL>
+            </Representation>
+          </AdaptationSet>
+          <AdaptationSet contentType="audio" mimeType="audio/mp4">
+            <Representation bandwidth="64000" codecs="mp4a.40.2">
+              <BaseURL>DASH_AUDIO_64.mp4</BaseURL>
+            </Representation>
+            <Representation bandwidth="128000" codecs="mp4a.40.2">
+              <BaseURL>DASH_AUDIO_128.mp4</BaseURL>
+            </Representation>
+          </AdaptationSet>
+        </Period>
+      </MPD>
+    `;
+    const dash = parseRedditDashMpd(mpd, "https://v.redd.it/vid99/");
+    expect(dash.videos.map((v) => v.height)).toEqual([1080, 360]);
+    expect(dash.videos[0].url).toBe("https://v.redd.it/vid99/DASH_1080.mp4");
+    expect(dash.audioUrl).toBe("https://v.redd.it/vid99/DASH_AUDIO_128.mp4");
+
+    const post = parseRedditPostData(
+      {
+        id: "vid99",
+        is_video: true,
+        secure_media: {
+          reddit_video: {
+            fallback_url: "https://v.redd.it/vid99/DASH_1080.mp4",
+            height: 1080,
+            duration: 12,
+          },
+        },
+      },
+      "https://redd.it/vid99",
+      "https://rxddit.com/v/vid99.mp4",
+      0,
+      dash,
+    );
+    expect(post.videos[0].url).toBe("https://v.redd.it/vid99/DASH_1080.mp4");
+    expect(post.videos[0].audioUrl).toBe("https://v.redd.it/vid99/DASH_AUDIO_128.mp4");
+    expect(post.videos[0].fallbackUrl).toBe("https://rxddit.com/v/vid99.mp4");
+    expect(post.videos[0].hasAudio).toBe(true);
+    expect(post.notice).toBeUndefined();
   });
 });

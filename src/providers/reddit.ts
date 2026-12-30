@@ -10,6 +10,7 @@ import {
 } from "../http.js";
 import {
   CrawlError,
+  type DashVideoVariant,
   type ExternalLink,
   type MediaImage,
   type MediaVideo,
@@ -87,11 +88,141 @@ function extractGalleryImages(post: Record<string, unknown>): MediaImage[] {
   return images;
 }
 
+export interface RedditDashStreams {
+  videos: DashVideoVariant[];
+  audioUrl?: string;
+}
+
+function parseXmlAttr(tag: string, name: string): string | undefined {
+  const re = new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"`, "i");
+  const m = re.exec(tag);
+  return m?.[1] ? decodeHtmlEntities(m[1]) : undefined;
+}
+
+function parsePositiveInt(raw?: string): number | undefined {
+  if (!raw || !/^\d+$/.test(raw)) return undefined;
+  const n = Number.parseInt(raw, 10);
+  return Number.isFinite(n) && n > 0 ? n : undefined;
+}
+
+function resolveRedditDashBaseUrl(fallbackOrDashUrl: string): string | null {
+  try {
+    const parsed = new URL(fallbackOrDashUrl);
+    if (!parsed.hostname.toLowerCase().endsWith("redd.it")) return null;
+    const idx = parsed.pathname.lastIndexOf("/");
+    if (idx <= 0) return null;
+    return `${parsed.origin}${parsed.pathname.slice(0, idx + 1)}`;
+  } catch {
+    return null;
+  }
+}
+
+export function parseRedditDashMpd(xml: string, baseUrl: string): RedditDashStreams {
+  const videoMap = new Map<string, DashVideoVariant>();
+  const audioCandidates: Array<{ url: string; bitrate: number }> = [];
+
+  const adaptRe = /<AdaptationSet\b([^>]*)>([\s\S]*?)<\/AdaptationSet>/gi;
+  let adaptMatch: RegExpExecArray | null;
+  while ((adaptMatch = adaptRe.exec(xml)) !== null) {
+    const adaptAttrs = adaptMatch[1];
+    const adaptBody = adaptMatch[2];
+    const adaptMime = (parseXmlAttr(adaptAttrs, "mimeType") ?? "").toLowerCase();
+    const adaptContent = (parseXmlAttr(adaptAttrs, "contentType") ?? "").toLowerCase();
+
+    const repRe = /<Representation\b([^>]*)>([\s\S]*?)<\/Representation>/gi;
+    let repMatch: RegExpExecArray | null;
+    while ((repMatch = repRe.exec(adaptBody)) !== null) {
+      const attrs = repMatch[1];
+      const body = repMatch[2];
+      const baseMatch = /<BaseURL\b[^>]*>([\s\S]*?)<\/BaseURL>/i.exec(body);
+      if (!baseMatch?.[1]) continue;
+      const rawRef = decodeHtmlEntities(baseMatch[1].trim());
+      let resolvedUrl: string;
+      try {
+        resolvedUrl = new URL(rawRef, baseUrl).toString();
+      } catch {
+        continue;
+      }
+      if (!resolvedUrl.startsWith("http")) continue;
+
+      const mime = (parseXmlAttr(attrs, "mimeType") ?? adaptMime).toLowerCase();
+      const codecs = parseXmlAttr(attrs, "codecs");
+      const width = parsePositiveInt(parseXmlAttr(attrs, "width"));
+      const height = parsePositiveInt(parseXmlAttr(attrs, "height"));
+      const bitrate = parsePositiveInt(parseXmlAttr(attrs, "bandwidth")) ?? 0;
+
+      const isAudio =
+        adaptContent === "audio" ||
+        mime.startsWith("audio/") ||
+        (codecs ?? "").toLowerCase().startsWith("mp4a") ||
+        /DASH_AUDIO/i.test(rawRef);
+      if (isAudio) {
+        audioCandidates.push({ url: resolvedUrl, bitrate });
+      } else {
+        const key = resolvedUrl.split("?")[0];
+        if (!videoMap.has(key)) {
+          videoMap.set(key, {
+            url: resolvedUrl,
+            width,
+            height,
+            bitrate: bitrate || undefined,
+            codecs,
+          });
+        }
+      }
+    }
+  }
+
+  const videos = [...videoMap.values()].sort((a, b) => {
+    const areaDiff = (b.width ?? 0) * (b.height ?? 0) - (a.width ?? 0) * (a.height ?? 0);
+    if (areaDiff !== 0) return areaDiff;
+    return (b.bitrate ?? 0) - (a.bitrate ?? 0);
+  });
+  audioCandidates.sort((a, b) => b.bitrate - a.bitrate);
+
+  return {
+    videos,
+    audioUrl: audioCandidates[0]?.url,
+  };
+}
+
+async function fetchRedditDashStreams(redditVideo: Record<string, unknown>): Promise<RedditDashStreams | undefined> {
+  const dashUrl =
+    typeof redditVideo.dash_url === "string"
+      ? decodeHtmlEntities(redditVideo.dash_url)
+      : undefined;
+  const fallbackRaw =
+    typeof redditVideo.fallback_url === "string"
+      ? decodeHtmlEntities(redditVideo.fallback_url)
+      : undefined;
+  const baseUrl =
+    (dashUrl ? resolveRedditDashBaseUrl(dashUrl) : null) ??
+    (fallbackRaw ? resolveRedditDashBaseUrl(fallbackRaw) : null);
+  const mpdUrl = dashUrl ?? (baseUrl ? `${baseUrl}DASHPlaylist.mpd` : undefined);
+  if (!mpdUrl || !baseUrl) return undefined;
+
+  try {
+    const resp = await safeFetch(mpdUrl, {
+      headers: API_HEADERS,
+      maxBytes: 512_000,
+      timeoutMs: 6_000,
+    });
+    if (resp.status === 200) {
+      const parsed = parseRedditDashMpd(resp.text(), baseUrl);
+      if (parsed.videos.length > 0 && parsed.audioUrl) return parsed;
+    }
+  } catch {
+    // Fall back to rxddit / video-only fallback_url
+  }
+  return undefined;
+}
+
 export function parseRedditPostData(
   post: Record<string, unknown>,
   sourceUrl: string,
   muxedVideoUrl?: string,
   depth = 0,
+  dashStreams?: RedditDashStreams,
 ): PostData {
   const id = typeof post.id === "string" ? post.id : undefined;
   const subreddit = typeof post.subreddit === "string" ? post.subreddit : undefined;
@@ -119,22 +250,40 @@ export function parseRedditPostData(
       typeof redditVideo?.fallback_url === "string"
         ? decodeHtmlEntities(redditVideo.fallback_url)
         : undefined;
-    if (muxedVideoUrl && muxedVideoUrl.startsWith("http")) {
+    const width = typeof redditVideo?.width === "number" ? redditVideo.width : undefined;
+    const height = typeof redditVideo?.height === "number" ? redditVideo.height : undefined;
+    const duration = typeof redditVideo?.duration === "number" ? redditVideo.duration : undefined;
+
+    if (dashStreams && dashStreams.videos.length > 0 && dashStreams.audioUrl) {
+      const top = dashStreams.videos[0];
+      videos.push({
+        url: top.url,
+        audioUrl: dashStreams.audioUrl,
+        dashVariants: dashStreams.videos,
+        fallbackUrl: muxedVideoUrl && muxedVideoUrl.startsWith("http") ? muxedVideoUrl : undefined,
+        width: top.width ?? width,
+        height: top.height ?? height,
+        bitrate: top.bitrate,
+        duration,
+        mimeType: "video/mp4",
+        hasAudio: true,
+      });
+    } else if (muxedVideoUrl && muxedVideoUrl.startsWith("http")) {
       videos.push({
         url: muxedVideoUrl,
         fallbackUrl: fallbackRaw,
-        width: typeof redditVideo?.width === "number" ? redditVideo.width : undefined,
-        height: typeof redditVideo?.height === "number" ? redditVideo.height : undefined,
-        duration: typeof redditVideo?.duration === "number" ? redditVideo.duration : undefined,
+        width,
+        height,
+        duration,
         mimeType: "video/mp4",
         hasAudio: true,
       });
     } else if (fallbackRaw) {
       videos.push({
         url: fallbackRaw,
-        width: typeof redditVideo?.width === "number" ? redditVideo.width : undefined,
-        height: typeof redditVideo?.height === "number" ? redditVideo.height : undefined,
-        duration: typeof redditVideo?.duration === "number" ? redditVideo.duration : undefined,
+        width,
+        height,
+        duration,
         mimeType: "video/mp4",
         hasAudio: false,
       });
@@ -165,6 +314,7 @@ export function parseRedditPostData(
       sourceUrl,
       muxedVideoUrl,
       1,
+      dashStreams,
     );
   }
 
@@ -279,11 +429,28 @@ async function fetchReddit(url: string): Promise<PostData> {
         ? ((children[0] as Record<string, unknown> | undefined)?.data as Record<string, unknown> | undefined)
         : undefined;
       if (post) {
+        const directMedia = (post.secure_media ?? post.media) as Record<string, unknown> | undefined;
+        const crossposts = Array.isArray(post.crosspost_parent_list) ? post.crosspost_parent_list : [];
+        const crosspost =
+          crossposts.length > 0 && typeof crossposts[0] === "object" && crossposts[0]
+            ? (crossposts[0] as Record<string, unknown>)
+            : undefined;
+        const crossMedia = (crosspost?.secure_media ?? crosspost?.media) as
+          | Record<string, unknown>
+          | undefined;
+        const redditVideo = (directMedia?.reddit_video ?? crossMedia?.reddit_video) as
+          | Record<string, unknown>
+          | undefined;
+
         let muxed: string | undefined;
-        if (post.is_video === true || (post.secure_media as Record<string, unknown> | undefined)?.reddit_video) {
-          muxed = await fetchRxdditOgVideo(postId);
+        let dashStreams: RedditDashStreams | undefined;
+        if (post.is_video === true || crosspost?.is_video === true || redditVideo) {
+          [dashStreams, muxed] = await Promise.all([
+            redditVideo ? fetchRedditDashStreams(redditVideo) : Promise.resolve(undefined),
+            fetchRxdditOgVideo(postId),
+          ]);
         }
-        return parseRedditPostData(post, url, muxed);
+        return parseRedditPostData(post, url, muxed, 0, dashStreams);
       }
     }
   } catch (err) {
