@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { buildPostPayload } from "../src/discord.js";
 import worker from "../src/index.js";
 import { filterAndRankChatModels, UnifiedLLMClient } from "../src/llm/client.js";
 import { getLanguageSpec } from "../src/llm/languages.js";
@@ -337,6 +338,63 @@ describe("UnifiedLLMClient & post translator", () => {
     expect(second.fromCache).toBe(true);
     expect(second.post.text).toBe("Hello @\u200beveryone!");
     expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Verify prompt includes ~~strikethrough~~ / no-euphemism instruction and preserves ~~word~~ in Components V2 payload.
+    const sentBody = String(fetchMock.mock.calls[0][1]?.body ?? "");
+    expect(sentBody).toContain("~~word~~");
+    expect(sentBody).toContain("Do NOT soften, euphemize");
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  detectedLanguage: "Vietnamese",
+                  alreadyInTargetLanguage: false,
+                  text: "This is ~~explicit~~ content without euphemisms.",
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+    const strikePost: PostData = {
+      platform: "twitter",
+      sourceUrl: "https://x.com/a/status/3",
+      finalUrl: "https://x.com/a/status/3",
+      text: "Bài có từ nhạy cảm",
+      images: [],
+      videos: [],
+      stats: {},
+      extractor: "fxtwitter_api",
+    };
+    const strikeRes = await translatePostContent({
+      post: strikePost,
+      scopeId: "guild:1",
+      creds,
+      targetLang: getLanguageSpec("en"),
+      llm,
+      store,
+    });
+    expect(strikeRes.post.text).toBe("This is ~~explicit~~ content without euphemisms.");
+    const rendered = buildPostPayload(
+      strikeRes.post,
+      {
+        gallery: [],
+        files: [],
+        avatarUrl: null,
+        hdVideoLinks: [],
+        totalSourceCount: 0,
+        overflowNote: null,
+        proxyFallbacks: {},
+      },
+      { requesterId: "1", spoiler: false },
+    );
+    expect(JSON.stringify(rendered)).toContain("~~explicit~~");
   });
 });
 

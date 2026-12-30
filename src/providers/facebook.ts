@@ -268,17 +268,43 @@ function extractBestImage(media: Record<string, unknown>): MediaImage | null {
   return best;
 }
 
-function extractProgressiveUrls(media: Record<string, unknown>): { hd?: string; sd?: string } {
-  const lists = [
-    getIn(media, "videoDeliveryResponseFragment", "videoDeliveryResponseResult", "progressive_urls"),
-    getIn(media, "videoDeliveryResponseResult", "progressive_urls"),
-    media.progressive_urls,
-  ];
-  let hd: string | undefined;
-  let sd: string | undefined;
-  for (const list of lists) {
-    if (!Array.isArray(list)) continue;
-    for (const rawItem of list) {
+const FB_HD_KEYS = [
+  "browser_native_hd_url",
+  "playable_url_quality_hd",
+  "hd_src_no_ratelimit",
+  "hd_src",
+] as const;
+
+const FB_SD_KEYS = [
+  "browser_native_sd_url",
+  "playable_url",
+  "sd_src_no_ratelimit",
+  "sd_src",
+] as const;
+
+function pushUniqueHttp(list: string[], value: unknown): void {
+  if (typeof value === "string" && value.startsWith("http") && !list.includes(value)) {
+    list.push(value);
+  }
+}
+
+function collectVideoUrlsDeep(
+  obj: unknown,
+  out: { hd: string[]; sd: string[] },
+  depth = 0,
+): void {
+  if (!obj || typeof obj !== "object" || depth > 12) return;
+  if (Array.isArray(obj)) {
+    for (const item of obj) collectVideoUrlsDeep(item, out, depth + 1);
+    return;
+  }
+
+  const rec = obj as Record<string, unknown>;
+  for (const k of FB_HD_KEYS) pushUniqueHttp(out.hd, rec[k]);
+  for (const k of FB_SD_KEYS) pushUniqueHttp(out.sd, rec[k]);
+
+  if (Array.isArray(rec.progressive_urls)) {
+    for (const rawItem of rec.progressive_urls) {
       if (!rawItem || typeof rawItem !== "object") continue;
       const item = rawItem as Record<string, unknown>;
       const url =
@@ -286,40 +312,40 @@ function extractProgressiveUrls(media: Record<string, unknown>): { hd?: string; 
         (typeof item.url === "string" ? item.url : undefined);
       if (!url || !url.startsWith("http")) continue;
       const quality = String(getIn(item, "metadata", "quality") ?? item.quality ?? "").toUpperCase();
-      if (quality === "HD" && !hd) hd = url;
-      else if (quality === "SD" && !sd) sd = url;
-      else if (!hd && !sd) sd = url;
+      if (quality === "HD") pushUniqueHttp(out.hd, url);
+      else pushUniqueHttp(out.sd, url);
     }
   }
-  return { hd, sd };
+
+  for (const [k, v] of Object.entries(rec)) {
+    if (k === "comment_list_renderer" || k === "interesting_top_level_comments") continue;
+    if (v && typeof v === "object") {
+      collectVideoUrlsDeep(v, out, depth + 1);
+    }
+  }
 }
 
-function firstHttpString(...candidates: unknown[]): string | undefined {
-  for (const c of candidates) {
-    if (typeof c === "string" && c.startsWith("http")) return c;
+function upgradeSdVideosWithPageHd(
+  videos: MediaVideo[],
+  pageVideos: { hd: string[]; sd: string[] },
+  pageHdSet: Set<string>,
+): void {
+  if (videos.length === 1 && !pageHdSet.has(videos[0].url) && pageVideos.hd.length > 0) {
+    const prevSd = videos[0].url;
+    videos[0] = {
+      ...videos[0],
+      url: pageVideos.hd[0],
+      fallbackUrl: prevSd !== pageVideos.hd[0] ? prevSd : videos[0].fallbackUrl,
+    };
   }
-  return undefined;
 }
 
 function extractBestVideo(media: Record<string, unknown>): MediaVideo | null {
-  const prog = extractProgressiveUrls(media);
-  const hd = firstHttpString(
-    prog.hd,
-    media.browser_native_hd_url,
-    media.playable_url_quality_hd,
-    getIn(media, "videoDeliveryLegacyFields", "browser_native_hd_url"),
-    media.hd_src_no_ratelimit,
-    media.hd_src,
-  );
-  const sd = firstHttpString(
-    prog.sd,
-    media.browser_native_sd_url,
-    media.playable_url,
-    getIn(media, "videoDeliveryLegacyFields", "browser_native_sd_url"),
-    media.sd_src_no_ratelimit,
-    media.sd_src,
-  );
+  const collected = { hd: [] as string[], sd: [] as string[] };
+  collectVideoUrlsDeep(media, collected);
 
+  const hd = collected.hd[0];
+  const sd = collected.sd[0];
   const chosen = hd ?? sd;
   if (!chosen) return null;
   const thumb = getIn(media, "preferred_thumbnail", "image", "uri");
@@ -923,17 +949,27 @@ export function parseFacebookHtml(
   }
 
   const rawVideos = extractVideoUrlsFromRawHtml(rawHtml);
+  const pageVideos = { hd: [] as string[], sd: [] as string[] };
+  for (const p of payloads) {
+    collectVideoUrlsDeep(p, pageVideos);
+  }
+  if (rawVideos.hd) pushUniqueHttp(pageVideos.hd, rawVideos.hd);
+  if (rawVideos.sd) pushUniqueHttp(pageVideos.sd, rawVideos.sd);
+  const pageHdSet = new Set(pageVideos.hd);
+  const mergedRawVideos = { hd: pageVideos.hd[0], sd: pageVideos.sd[0] };
 
   if (candidates.length > 0) {
     candidates.sort((a, b) => b.score - a.score);
     const post = parseStoryNode(candidates[0].story, sourceUrl, finalUrl);
-    if (post.videos.length === 0 && (rawVideos.hd || rawVideos.sd)) {
+    if (post.videos.length === 0 && (mergedRawVideos.hd || mergedRawVideos.sd)) {
       post.videos.push({
-        url: (rawVideos.hd ?? rawVideos.sd) as string,
-        fallbackUrl: rawVideos.hd && rawVideos.sd ? rawVideos.sd : undefined,
+        url: (mergedRawVideos.hd ?? mergedRawVideos.sd) as string,
+        fallbackUrl: mergedRawVideos.hd && mergedRawVideos.sd ? mergedRawVideos.sd : undefined,
         mimeType: "video/mp4",
         hasAudio: true,
       });
+    } else {
+      upgradeSdVideosWithPageHd(post.videos, pageVideos, pageHdSet);
     }
     return post;
   }
@@ -944,7 +980,8 @@ export function parseFacebookHtml(
   }
   if (reelCandidates.length > 0) {
     reelCandidates.sort((a, b) => b.score - a.score);
-    const reel = parseReelNode(reelCandidates[0].node, rawHtml, sourceUrl, finalUrl, rawVideos);
+    const reel = parseReelNode(reelCandidates[0].node, rawHtml, sourceUrl, finalUrl, mergedRawVideos);
+    upgradeSdVideosWithPageHd(reel.videos, pageVideos, pageHdSet);
     if (reel.text || reel.videos.length > 0) {
       return reel;
     }
@@ -955,8 +992,8 @@ export function parseFacebookHtml(
   const ogImage = first["og:image"];
   const desc = first["og:description"] ?? first.description;
   const title = first["og:title"];
-  if (!desc && !ogImage && !ogVideo && !rawVideos.hd && !rawVideos.sd) return null;
-  if ((title === "Facebook" || title === "Log into Facebook") && !desc && !ogVideo && !rawVideos.hd) {
+  if (!desc && !ogImage && !ogVideo && !mergedRawVideos.hd && !mergedRawVideos.sd) return null;
+  if ((title === "Facebook" || title === "Log into Facebook") && !desc && !ogVideo && !mergedRawVideos.hd) {
     return null;
   }
 
@@ -969,10 +1006,10 @@ export function parseFacebookHtml(
   );
   const htmlAvatar = extractAvatarFromRawHtml(rawHtml);
   const authorAvatar = isProfilePic ? (htmlAvatar ?? ogImage) : htmlAvatar;
-  const videoUrl = rawVideos.hd ?? ogVideo ?? rawVideos.sd;
+  const videoUrl = mergedRawVideos.hd ?? ogVideo ?? mergedRawVideos.sd;
   const videos: MediaVideo[] =
     videoUrl && videoUrl.startsWith("http")
-      ? [{ url: videoUrl, fallbackUrl: rawVideos.sd, mimeType: "video/mp4", hasAudio: true }]
+      ? [{ url: videoUrl, fallbackUrl: mergedRawVideos.sd !== videoUrl ? mergedRawVideos.sd : undefined, mimeType: "video/mp4", hasAudio: true }]
       : [];
   const images: MediaImage[] =
     videos.length === 0 && ogImage && ogImage.startsWith("http") && !isProfilePic

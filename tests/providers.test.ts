@@ -120,6 +120,15 @@ describe("Provider parsers (offline synthetic fixtures)", () => {
     expect(post.communityNote).toBe("Readers added context.");
     expect(post.images[0].url).toContain("name=orig");
     expect(post.videos[0].url).toContain("1920x1080");
+
+    // Higher-resolution MP4 inside `formats` or `baseUrl` beats lower-res `variants`.
+    const fromFormats = selectBestTwitterVideoVariant(
+      [{ content_type: "video/mp4", bitrate: 832000, url: "https://video.twimg.com/vid/640x360/low.mp4" }],
+      "https://video.twimg.com/vid/1280x720/base.mp4",
+      [{ container: "mp4", bitrate: 9000000, url: "https://video.twimg.com/vid/1920x1080/fmt.mp4" }],
+    );
+    expect(fromFormats.url).toContain("1920x1080");
+    expect(fromFormats.fallbackUrl).toContain("1280x720");
   });
 
   it("TikTok: handles relative hdplay URLs, photo slideshows, and SSR bitrateInfo highest-res selection", () => {
@@ -407,6 +416,21 @@ describe("Provider parsers (offline synthetic fixtures)", () => {
     );
     expect(rawProgPost?.videos[0].url).toBe("https://video.fbcdn.net/raw_hd.mp4");
     expect(rawProgPost?.videos[0].fallbackUrl).toBe("https://video.fbcdn.net/raw_sd.mp4");
+
+    // Story node only exposes SD playable_url while a sibling script holds progressive_urls HD.
+    const siblingHtml = `
+      <html><body>
+        <script type="application/json">{"data":{"node_v2":{"post_id":"1001","comet_sections":{"content":{"story":{"message":{"text":"Sibling HD"},"actors":[{"name":"Page"}],"attachments":[{"styles":{"attachment":{"media":{"__typename":"Video","is_playable":true,"playable_url":"https://video.fbcdn.net/sd_852x478.mp4"}}}}]}}}}}}</script>
+        <script type="application/json">{"video_grid_renderer":{"videoDeliveryResponseFragment":{"videoDeliveryResponseResult":{"progressive_urls":[{"progressive_url":"https://video.fbcdn.net/hd_sibling.mp4","metadata":{"quality":"HD"}}]}}}}</script>
+      </body></html>
+    `;
+    const upgraded = parseFacebookHtml(
+      siblingHtml,
+      "https://www.facebook.com/reel/1001/",
+      "https://www.facebook.com/reel/1001/",
+    );
+    expect(upgraded?.videos[0].url).toBe("https://video.fbcdn.net/hd_sibling.mp4");
+    expect(upgraded?.videos[0].fallbackUrl).toBe("https://video.fbcdn.net/sd_852x478.mp4");
   });
 
   it("Facebook: parses Reel og:title stats/author and merges truncated multiline og:description cleanly", () => {

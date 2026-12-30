@@ -52,6 +52,16 @@ interface FxVariant {
   url?: string;
 }
 
+interface FxFormat {
+  url?: string;
+  bitrate?: number;
+  container?: string;
+}
+
+function isMp4CandidateUrl(url: string): boolean {
+  return /^https?:\/\//i.test(url) && (/\.mp4(?:[?#]|$)/i.test(url) || /video\.twimg\.com\//i.test(url));
+}
+
 function parseVariantDimensions(url: string): { width: number; height: number; area: number } {
   const m = /\/(\d{2,4})x(\d{2,4})\//.exec(url);
   if (!m) return { width: 0, height: 0, area: 0 };
@@ -63,30 +73,39 @@ function parseVariantDimensions(url: string): { width: number; height: number; a
 export function selectBestTwitterVideoVariant(
   variants: FxVariant[] | undefined,
   fallbackUrl: string,
+  formats?: FxFormat[],
 ): { url: string; fallbackUrl?: string; bitrate?: number; width?: number; height?: number } {
-  const mp4s = (variants ?? []).filter(
-    (v): v is FxVariant & { url: string } =>
-      typeof v?.url === "string" &&
-      v.url.startsWith("http") &&
-      (v.content_type ?? "").toLowerCase() === "video/mp4",
-  );
-  if (mp4s.length === 0) {
+  const byUrl = new Map<string, { url: string; bitrate: number; width: number; height: number; area: number }>();
+
+  const addCandidate = (url: string | undefined, bitrate?: number): void => {
+    if (!url || !url.startsWith("http")) return;
+    const dims = parseVariantDimensions(url);
+    const br = typeof bitrate === "number" ? bitrate : 0;
+    const prev = byUrl.get(url);
+    if (!prev || dims.area > prev.area || (dims.area === prev.area && br > prev.bitrate)) {
+      byUrl.set(url, { url, bitrate: br, width: dims.width, height: dims.height, area: dims.area });
+    }
+  };
+
+  for (const v of variants ?? []) {
+    if ((v?.content_type ?? "").toLowerCase() === "video/mp4") {
+      addCandidate(v.url, v.bitrate);
+    }
+  }
+  for (const f of formats ?? []) {
+    if ((f?.container ?? "").toLowerCase() === "mp4") {
+      addCandidate(f.url, f.bitrate);
+    }
+  }
+  if (fallbackUrl && isMp4CandidateUrl(fallbackUrl)) {
+    addCandidate(fallbackUrl, 0);
+  }
+
+  if (byUrl.size === 0) {
     return { url: fallbackUrl };
   }
 
-  const enriched = mp4s
-    .map((v) => {
-      const dims = parseVariantDimensions(v.url);
-      return {
-        url: v.url,
-        bitrate: typeof v.bitrate === "number" ? v.bitrate : 0,
-        width: dims.width,
-        height: dims.height,
-        area: dims.area,
-      };
-    })
-    .sort((a, b) => b.area - a.area || b.bitrate - a.bitrate);
-
+  const enriched = [...byUrl.values()].sort((a, b) => b.area - a.area || b.bitrate - a.bitrate);
   const chosen = enriched[0];
   const second = enriched.find((v) => v.url !== chosen.url);
   return {
@@ -156,6 +175,7 @@ export function parseFxTwitterTweet(
     const picked = selectBestTwitterVideoVariant(
       Array.isArray(obj.variants) ? (obj.variants as FxVariant[]) : undefined,
       baseUrl,
+      Array.isArray(obj.formats) ? (obj.formats as FxFormat[]) : undefined,
     );
     videos.push({
       url: picked.url,
