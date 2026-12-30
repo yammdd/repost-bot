@@ -1,127 +1,210 @@
 <p align="center">
-  <img src="assets/bot-avatar.png" alt="repost-bot procedural anime mascot" width="144" height="144" />
+  <img src="assets/bot-avatar.png" alt="repost-bot original mascot" width="144" height="144" />
 </p>
 
 <h1 align="center">repost-bot</h1>
 
 <p align="center">
-  <strong>Zero-cost Cloudflare Workers Discord bot that renders original HQ images and 1080p videos from 11 social platforms using Discord Components V2.</strong>
+  <strong>Render public posts from 11 social platforms with original images, highest-quality video, and optional AI translation inside Discord via Components V2.</strong>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Runtime-Cloudflare_Workers-F38020?style=flat-square&logo=cloudflare&logoColor=white" alt="Cloudflare Workers" />
-  <img src="https://img.shields.io/badge/TypeScript-Zero_Runtime_Deps-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript Zero Runtime Dependencies" />
+  <a href="https://discord.com/oauth2/authorize?client_id=1576127448100110507">
+    <img src="https://img.shields.io/badge/Add_to_Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Add repost-bot to Discord" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/yammdd/repost-bot/actions/workflows/ci.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/yammdd/repost-bot/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status" />
+  </a>
+  <img src="https://img.shields.io/badge/TypeScript-Strict-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript Strict" />
   <img src="https://img.shields.io/badge/Discord-Components_V2-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord Components V2" />
-  <img src="https://img.shields.io/badge/Cost-%240%2Fmonth-3D7A5A?style=flat-square" alt="Free tier" />
+  <img src="https://img.shields.io/badge/Platforms-11_Supported-2F7CF6?style=flat-square" alt="11 Supported Platforms" />
+  <img src="https://img.shields.io/badge/Security-SSRF_%2B_AES--256--GCM-3D7A5A?style=flat-square" alt="SSRF and AES-256-GCM" />
+</p>
+
+<p align="center">
+  <a href="#quick-start">Quick Start</a> &bull;
+  <a href="#highlights">Highlights</a> &bull;
+  <a href="#commands">Commands</a> &bull;
+  <a href="#supported-platforms">Platforms</a> &bull;
+  <a href="#how-it-works">How It Works</a> &bull;
+  <a href="#self-hosting">Self-Hosting</a>
+</p>
+
+<p align="center">
+  <img src="assets/preview-repost.png" alt="Preview of /repost Components V2 post cards in Discord" width="760" />
 </p>
 
 ---
 
-## Features
+## Quick Start
 
-- **100% Free (\$0/month) Serverless Hosting:** Runs on the Cloudflare Workers Free Tier (`100,000 req/day`, `10 ms CPU/req`, `128 MB RAM`, no credit card required) with **zero runtime npm dependencies**.
-- **Works in Servers & DMs (User Install):** Configured with `integration_types: [0, 1]` and `contexts: [0, 1, 2]`. Slash commands work in servers, bot DMs, and group DMs.
-- **Optional BYOK AI Post Translation:** Pass `translate:True` (and optional `target_lang`) on `/repost` to translate post text only (including quoted posts and Community Notes) into **English** by default (13 languages supported). API keys are write-only, validated via a live smoke test, and encrypted in Cloudflare D1 with AES-256-GCM + HKDF-SHA256.
-- **Dual-Mode Original/Best Video (up to 4K/1080p) & HQ Image Delivery:**
-  - **Images & Clips `<= 19.5 MiB` total (`<= 19 MiB` single):** Uploaded raw (no recompression) as permanent Discord attachments inside a Components V2 `MediaGallery`. On HTTP `413` (non-boosted servers), automatically switches to the signed `/m/*` proxy without downgrading resolution.
-  - **Heavy 4K/1080p Videos (`> 19 MiB` or timeout):** Always keeps the original highest-resolution stream and serves it zero-copy through an **HMAC-SHA256 signed Worker proxy** (`/m/*`) with HTTP `Range` (`206 Partial Content`) forwarding, CDN host allowlisting, and a `4K / 2K / HD / Original Video` Link Button.
-- **Rich Context & Safety:** Preserves captions, author avatars, Community Notes (X), quoted posts/crossposts, engagement metrics, automatic NSFW/sensitive spoiler wrapping, mention neutralization (`@everyone`/`@here`), hop-by-hop SSRF validation, and a persistent **Delete** button (requester or `Manage Messages`).
+1. **Invite the bot:** Click **[Add to Discord](https://discord.com/oauth2/authorize?client_id=1576127448100110507)** to install `repost-bot` in your server or on your personal account (DMs and group DMs supported).
+2. **Repost any public link:** Run `/repost url:<link>` in any channel or DM. The bot never passively reads chat messages and requires zero privileged intents.
+3. **Optional translation and spoilers:** Add `translate:True` to translate post text into English by default (or pick a one-off `target_lang`), and `spoiler:True` to wrap the card and media behind a spoiler.
+4. **Clean up anytime:** The requester or any moderator with `Manage Messages` can remove a rendered card using its **Delete** button.
+
+---
+
+## Highlights
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Original Images &amp; Highest-Quality Video</strong><br />
+      Uploads untouched images and always selects the highest available MP4 stream (up to 4K, 2K, or 1080p in both landscape and portrait). Clips within 19.5 MiB attach directly as permanent Discord files; larger or slow streams route zero-copy through an HMAC-signed proxy with HTTP <code>Range</code> support and a <code>4K / 2K / HD / Original Video</code> button without ever downgrading resolution.
+    </td>
+    <td width="50%" valign="top">
+      <strong>Rich Post Context in Components V2</strong><br />
+      Renders clean cards with author avatars, full captions, Community Notes, quoted posts and crossposts, engagement metrics, localized timestamps, and up to 10 items inside a unified <code>MediaGallery</code>. Automatic NSFW detection wraps sensitive posts behind spoilers.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Optional BYOK AI Translation</strong><br />
+      Translates post text only (main caption, quoted text, and Community Notes) into 13 target languages, defaulting to English. Supports 7 OpenAI-compatible presets plus custom HTTPS endpoints across Server and Personal scopes, verified with a live smoke test and encrypted write-only with AES-256-GCM.
+    </td>
+    <td width="50%" valign="top">
+      <strong>Hardened &amp; Privacy-First</strong><br />
+      Verifies Ed25519 signatures on every Discord interaction, enforces hop-by-hop SSRF validation on both social and AI endpoints, strips credentials on cross-origin redirects, redacts secrets from errors, neutralizes mass mentions, and isolates untrusted post text inside prompt-injection delimiters.
+    </td>
+  </tr>
+</table>
 
 ---
 
 ## Commands
 
-| Command | Type | Description |
+| Command | Scope | Description |
 | :--- | :--- | :--- |
-| `/repost` | Slash Command | `url` *(required)*, `spoiler` *(optional)*, `translate` *(optional)*, `target_lang` *(optional)* |
-| `/supported` | Slash Command | Ephemeral summary of all 11 supported platforms and usage tips |
-| `/config` | Slash Command | Save your OpenAI-compatible AI API key, endpoint, and model privately (`scope`: Server or Personal) |
-| `/model` | Slash Command | Switch the active AI model without re-entering your API key (smoke-tested before saving) |
-| `/language` | Slash Command | Set the default translation target language (default: **English**) |
-| `/status` | Slash Command | Show AI translation configuration status (never exposes keys or endpoint URLs) |
-| `/reset_config` | Slash Command | Clear saved AI credentials and cached translations for the selected scope |
+| `/repost url [spoiler] [translate] [target_lang]` | Server &amp; DM | Render a public post with original images and highest-quality video; optionally wrap in a spoiler or translate post text |
+| `/supported` | Server &amp; DM | Show an ephemeral list of all 11 supported platforms and usage tips |
+| `/config [scope]` | Admin (Server) / Self (Personal) | Select an AI provider or custom endpoint, enter an API key privately, and verify with a live smoke test |
+| `/model [model_id] [scope]` | Admin (Server) / Self (Personal) | Switch the active translation model without re-entering your API key (smoke-tested before saving) |
+| `/language language [scope]` | Admin (Server) / Self (Personal) | Set the default target language for translations (13 languages; default `en` English) |
+| `/status [scope]` | Server &amp; DM | View active provider, model, default target language, and storage status (never exposes keys or endpoint URLs) |
+| `/reset_config [scope]` | Admin (Server) / Self (Personal) | Delete saved encrypted credentials and cached translations for the selected scope |
 
 ---
 
-## Supported Platforms (11)
+## Supported Platforms
 
-| Platform | URL Patterns | Media & Extraction Notes |
+| Platform | URL Patterns | Media &amp; Extraction Notes |
 | :--- | :--- | :--- |
-| **X (Twitter)** | `x.com`, `twitter.com` | Original `?name=orig` photos, 1080p MP4 variants, Community Notes, NSFW flag, Quote Tweets (FxTwitter API + VxTwitter fallback) |
-| **TikTok** | `tiktok.com`, `vm/vt.tiktok.com` | No-watermark 1080p `hdplay` MP4 and photo slideshows (TikWM API + SSR HTML / oEmbed fallback) |
-| **Instagram** | `instagram.com/p/*`, `/reel/*` | Posts, Reels, and carousels (embed JSON + optional `IG_COOKIE`, `kkinstagram`/`vxinstagram` OG fallback) |
-| **Facebook** | `facebook.com`, `fb.watch` | Public posts, photos, Reels & Watch HD MP4 (SSR `comet_sections` + optional `FB_COOKIE`, OG fallback) |
-| **Threads** | `threads.com`, `threads.net` | Shortcode-matched posts, carousels, quotes, and HD MP4 (`video_versions` + FixThreads fallback) |
-| **Reddit** | `reddit.com`, `redd.it` | Full-res `i.redd.it` images, galleries, crossposts, and muxed audio video via `rxddit` OG fallback |
-| **Bluesky** | `bsky.app/profile/*/post/*` | AT Protocol `fullsize` images, labels/NSFW, quotes, and direct PDS `com.atproto.sync.getBlob` MP4 video |
-| **Pixiv** | `pixiv.net/artworks/*` | Multi-page original full-res artworks with `Referer` handling, NSFW flag, Ugoira cover notice (Ajax API + Phixiv fallback) |
-| **Twitch Clips** | `clips.twitch.tv`, `twitch.tv/*/clip/*` | Signed 1080p60 MP4 clips via public GraphQL (`VideoAccessToken_Clip`) |
-| **Tumblr** | `tumblr.com`, `*.tumblr.com/post/*` | Highest-res NPF images and MP4 video (`___INITIAL_STATE___` + OG fallback) |
-| **YouTube** | `youtube.com/watch`, `/shorts/`, `youtu.be` | oEmbed metadata + `maxresdefault` thumbnail; optional `COBALT_API_URL` unlocks 1080p MP4 |
+| **X (Twitter)** | `x.com`, `twitter.com` | Original `?name=orig` photos, highest-resolution MP4 (4K and portrait 1080p supported), Community Notes, NSFW flags, quote tweets (FxTwitter API + VxTwitter fallback) |
+| **TikTok** | `tiktok.com`, `vm/vt.tiktok.com` | Watermark-free `hdplay` MP4 and photo slideshows (TikWM API + SSR `bitrateInfo` preferring H.264/AVC1 + oEmbed fallback) |
+| **Instagram** | `instagram.com/p/*`, `/reel/*` | Posts, Reels, and carousels with highest-res `video_versions` selection (embed JSON + optional `IG_COOKIE`, `kkinstagram`/`vxinstagram` fallback) |
+| **Facebook** | `facebook.com`, `fb.watch` | Public posts, `/share/` links, photos, Reels, and Watch HD MP4 (`progressive_urls` and SSR JSON + optional `FB_COOKIE`, OG fallback) |
+| **Threads** | `threads.com`, `threads.net` | Shortcode-matched posts, carousels, quotes, and highest-res `video_versions` MP4 (FixThreads fallback) |
+| **Reddit** | `reddit.com`, `redd.it` | Full-resolution `i.redd.it` images, galleries, crossposts, and muxed audio video via `rxddit` fallback |
+| **Bluesky** | `bsky.app/profile/*/post/*` | AT Protocol `fullsize` images, NSFW labels, quoted posts, and direct PDS `getBlob` MP4 video |
+| **Pixiv** | `pixiv.net/artworks/*` | Multi-page original artworks with `Referer` proxying, NSFW flags, and Ugoira cover notice (Ajax API + Phixiv fallback) |
+| **Twitch Clips** | `clips.twitch.tv`, `twitch.tv/*/clip/*` | Signed MP4 clips up to 4K60 via public GraphQL (`VideoAccessToken_Clip`) |
+| **Tumblr** | `tumblr.com`, `*.tumblr.com/post/*` | Highest-resolution NPF images and MP4 video (`___INITIAL_STATE___` + OG fallback) |
+| **YouTube** | `youtube.com/watch`, `/shorts/`, `youtu.be` | oEmbed metadata with `maxresdefault` thumbnail; optional `COBALT_API_URL` enables muxed video up to maximum available resolution |
 
 ---
 
-## Limitations on Cloudflare Workers Free Tier
+## How It Works
 
-- **No passive `on_message` auto-embed:** Workers use Discord's HTTP Interactions Endpoint (no persistent Gateway WebSocket). Use `/repost` or right-click **Apps -> Repost**.
-- **No `ffmpeg` / `yt-dlp`:** YouTube 1080p DASH and Reddit split DASH audio require an external muxer (`COBALT_API_URL` for YouTube; `rxddit` OG fallback for Reddit). Pixiv Ugoira shows the original cover frame.
-- **Meta datacenter IP blocks:** Instagram/Facebook/Threads occasionally show login walls on Cloudflare edge IPs. Setting optional `IG_COOKIE` / `FB_COOKIE` from a burner account significantly improves reliability.
-
----
-
-## Deploy to Cloudflare Workers (\$0 Setup)
-
-### 1. Create a Discord Application
-1. Go to the [Discord Developer Portal](https://discord.com/developers/applications) and create an app (or open your existing `repost-bot` app).
-2. Under **General Information**, copy **Application ID** (`DISCORD_APP_ID`) and **Public Key** (`DISCORD_PUBLIC_KEY`).
-3. Under **Bot**, copy or reset the **Bot Token** (`DISCORD_BOT_TOKEN`, used only once locally to register commands). No Privileged Gateway Intents are needed.
-4. Under **Installation**, enable both **Guild Install** and **User Install** so the bot works in servers and DMs.
-
-### 2. Install & Configure Locally
-```bash
-npm install
-cp .dev.vars.example .dev.vars
-# Fill DISCORD_APP_ID, DISCORD_PUBLIC_KEY, DISCORD_BOT_TOKEN in .dev.vars
+```mermaid
+flowchart LR
+  A["Slash Command (/repost)"] --> B["Ed25519 Verify and Route"]
+  B --> C["Platform Extractor (11 Providers + SSRF Guard)"]
+  C --> D["Media Pipeline (Original + Signed Proxy)"]
+  C --> E["Optional AI Translator (AES-256-GCM BYOK)"]
+  D --> F["Components V2 Card (Gallery + Delete)"]
+  E --> F
 ```
 
-### 3. Register Slash Commands & Context Menu
+---
+
+## Self-Hosting
+
+Expand one of the guides below to run your own instance.
+
+<details>
+<summary><strong>Deployment Setup</strong></summary>
+
+1. Install dependencies and authenticate the deployment CLI:
+
 ```bash
+npm install
+npx wrangler login
+```
+
+2. Configure runtime secrets (set via your dashboard as Secrets, or through the CLI):
+
+```bash
+npx wrangler secret put DISCORD_APP_ID
+npx wrangler secret put DISCORD_PUBLIC_KEY
+npx wrangler secret put PROXY_SIGNING_KEY
+```
+
+3. Optional BYOK translation setup:
+   - Provision the SQLite database matching `wrangler.jsonc`, place its `database_id` in `wrangler.jsonc`, and apply the schema:
+     ```bash
+     npm run db:migrate:remote
+     ```
+   - Set a fixed 32+ character `VAULT_MASTER_KEY` secret (keep it unchanged once users or servers save credentials via `/config`).
+
+4. Optional provider secrets (only if needed):
+   - `ALLOWED_CHANNEL_IDS`: comma-separated guild channel or parent IDs (DMs stay enabled).
+   - `COBALT_API_URL`: self-hosted Cobalt API base URL for muxed YouTube video.
+   - `FB_COOKIE` / `IG_COOKIE`: optional cookies to reduce login-wall blocks on public posts.
+
+5. Deploy and register the 7 slash commands (or trigger the **Register Discord Slash Commands** GitHub Action):
+
+```bash
+npm run deploy
 npm run register
 ```
 
-### 4. Deploy to Cloudflare Workers
+6. In the [Discord Developer Portal](https://discord.com/developers/applications):
+   - Under **General Information**, set **Interactions Endpoint URL** to `https://<your-deployed-url>/interactions` (signature verification responds automatically to `PING`).
+   - Under **Installation**, enable both **Guild Install** and **User Install**. No privileged gateway intents are needed.
+
+</details>
+
+<details>
+<summary><strong>Local Development &amp; Verification</strong></summary>
+
 ```bash
-npx wrangler login
-npx wrangler secret put DISCORD_APP_ID
-npx wrangler secret put DISCORD_PUBLIC_KEY
-npx wrangler secret put PROXY_SIGNING_KEY   # Enter any random 32+ char string
-npm run deploy
+cp .dev.vars.example .dev.vars
+# Fill DISCORD_APP_ID, DISCORD_PUBLIC_KEY, DISCORD_BOT_TOKEN (and optional VAULT_MASTER_KEY)
+
+npm run db:migrate:local
+npm run typecheck
+npm test
+npm run inspect -- "https://x.com/X/status/20"
+npm run dev
 ```
 
-Optional secrets (only if needed):
-- `VAULT_MASTER_KEY`: fixed random 32+ char string (required alongside D1 binding `DB` for optional BYOK AI translation; never change after users/servers run `/config`).
-- `ALLOWED_CHANNEL_IDS`: comma-separated guild channel/parent IDs (DMs stay enabled).
-- `COBALT_API_URL`: self-hosted Cobalt API base URL for YouTube 1080p MP4.
-- `FB_COOKIE` / `IG_COOKIE`: optional cookies from a burner account.
+Note on presence: HTTP-based Discord apps do not maintain a WebSocket Gateway session, so they display as offline in member lists while responding to commands, buttons, and modals 24/7.
 
-### 5. Connect Discord Interactions Endpoint
-1. Copy your deployed Worker URL (e.g. `https://repost-bot.<subdomain>.workers.dev`).
-2. In **Discord Developer Portal -> General Information -> Interactions Endpoint URL**, paste that URL and click **Save Changes**. Discord sends a signed `PING` and the Worker responds with `PONG`.
+</details>
 
 ---
 
-## Local Development & Testing
+## Limitations
 
-```bash
-npm run typecheck                           # TypeScript strict check
-npm test                                    # Offline Vitest unit test suite
-npm run inspect -- "https://x.com/X/status/20"
-npm run dev                                 # Local Wrangler Worker dev server
-npx wrangler deploy --dry-run --outdir dist # Verify Workers bundle
-```
+- **Public posts only:** Private profiles, friends-only posts, and closed groups cannot be fetched without authentication.
+- **Split DASH streams:** YouTube video streams and certain Reddit videos require an external muxer (`COBALT_API_URL` for YouTube; `rxddit` fallback for Reddit). Pixiv Ugoira displays the original cover frame.
+- **Aggressive datacenter rate limits:** Instagram, Facebook, and Threads occasionally return login walls to hosting IP ranges; setting optional `IG_COOKIE` or `FB_COOKIE` improves success rates.
+
+---
+
+## Contributing & Standards
+
+Before opening a pull request, review:
+- [CONTRIBUTING.md](CONTRIBUTING.md): branching, Conventional Commits, pull request workflow, and repository map
+- [CODING_STANDARDS.md](CODING_STANDARDS.md): TypeScript conventions, media limits, and security invariants
+- [SECURITY.md](SECURITY.md): threat model, SSRF rules, encryption details, and vulnerability reporting
 
 ---
 
 ## Legal & Privacy
 
-See [PRIVACY.md](PRIVACY.md), [TERMS.md](TERMS.md), [SECURITY.md](SECURITY.md), and [CODING_STANDARDS.md](CODING_STANDARDS.md).
+See [PRIVACY.md](PRIVACY.md) and [TERMS.md](TERMS.md).
