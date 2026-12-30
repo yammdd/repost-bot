@@ -396,6 +396,123 @@ describe("UnifiedLLMClient & post translator", () => {
     );
     expect(JSON.stringify(rendered)).toContain("~~explicit~~");
   });
+
+  it("recovers truncated/malformed JSON translations without leaking raw JSON and never caches partial responses", async () => {
+    const { db } = createMockD1();
+    const store = new D1Store(db);
+    const llm = new UnifiedLLMClient();
+    const creds = {
+      providerId: "gemini",
+      providerName: "Google Gemini",
+      baseUrl: "https://api.example.com/v1",
+      model: "gemini-2.5-flash",
+      apiKey: "AIzaSyTestKey123456789012345",
+      updatedAtIso: "2026-12-30T00:00:00Z",
+    };
+
+    const post1: PostData = {
+      platform: "twitter",
+      sourceUrl: "https://x.com/luna/status/101",
+      finalUrl: "https://x.com/luna/status/101",
+      text: "今天在豆瓣看到一个长帖子",
+      images: [],
+      videos: [],
+      stats: {},
+      extractor: "fxtwitter_api",
+    };
+
+    // 1) Truncated JSON (cut off mid-string without closing quote/brace) -> recovers clean prose & skips D1 cache.
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: "length",
+              message: {
+                content:
+                  '{"detectedLanguage":"Chinese","alreadyInTargetLanguage":false,"text":"Hôm nay ban đầu mình thấy một bài đăng về ~~nhạy cảm~~ trên Douban',
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+    const partial = await translatePostContent({
+      post: post1,
+      scopeId: "guild:1",
+      creds,
+      targetLang: getLanguageSpec("vi"),
+      llm,
+      store,
+    });
+    expect(partial.translated).toBe(true);
+    expect(partial.badge).toBe("Translated from Chinese to Vietnamese");
+    expect(partial.post.text).toBe("Hôm nay ban đầu mình thấy một bài đăng về ~~nhạy cảm~~ trên Douban");
+    expect(partial.post.text).not.toContain("detectedLanguage");
+    // Verify max_tokens bumped to 4096.
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body)).max_tokens).toBe(4096);
+
+    // Next call on same post should NOT hit D1 cache because previous response was partial.
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content:
+                  '{"detectedLanguage":"Chinese","alreadyInTargetLanguage":false,"text":"Dòng 1 với "trích dẫn"\nDòng 2 đầy đủ."}',
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+    const repaired = await translatePostContent({
+      post: post1,
+      scopeId: "guild:1",
+      creds,
+      targetLang: getLanguageSpec("vi"),
+      llm,
+      store,
+    });
+    expect(repaired.fromCache).toBe(false);
+    expect(repaired.post.text).toBe('Dòng 1 với "trích dẫn"\nDòng 2 đầy đủ.');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // 2) Unrecoverable JSON skeleton must throw cleanly instead of dumping raw JSON into post.text.
+    const post2: PostData = {
+      ...post1,
+      sourceUrl: "https://x.com/luna/status/102",
+      finalUrl: "https://x.com/luna/status/102",
+      text: "另一篇帖子",
+    };
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: '{"detectedLanguage":"Chinese","alreadyInTargetLanguage":false',
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+    await expect(
+      translatePostContent({
+        post: post2,
+        scopeId: "guild:1",
+        creds,
+        targetLang: getLanguageSpec("vi"),
+        llm,
+        store,
+      }),
+    ).rejects.toThrow(/JSON translation/);
+  });
 });
 
 describe("Worker AI translation commands & /repost integration", () => {

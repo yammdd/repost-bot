@@ -227,6 +227,70 @@ export function sumTextDisplayChars(comps: unknown[]): number {
   return total;
 }
 
+function splitLeadBodyForSection(bodyText: string): { lead: string; rest: string } | null {
+  const minPos = 80;
+  const maxPos = 520;
+  const idealPos = 280;
+  const windowText = bodyText.slice(0, Math.min(bodyText.length, maxPos + 1));
+
+  const pickClosest = (candidates: number[]): number | null => {
+    const valid = candidates.filter((idx) => idx >= minPos && idx <= maxPos);
+    if (valid.length === 0) return null;
+    return valid.reduce((best, cur) =>
+      Math.abs(cur - idealPos) < Math.abs(best - idealPos) ? cur : best,
+    );
+  };
+
+  const makeSplit = (idx: number): { lead: string; rest: string } | null => {
+    const lead = bodyText.slice(0, idx).trimEnd();
+    const rest = bodyText.slice(idx).trimStart();
+    if (!lead || rest.length < 60) return null;
+    return { lead, rest };
+  };
+
+  // 1) Prefer paragraph break, 2) single newline, 3) sentence boundary.
+  const paraBreaks: number[] = [];
+  let pos = windowText.indexOf("\n\n", minPos);
+  while (pos !== -1 && pos <= maxPos) {
+    paraBreaks.push(pos);
+    pos = windowText.indexOf("\n\n", pos + 2);
+  }
+  const bestPara = pickClosest(paraBreaks);
+  if (bestPara !== null) {
+    const split = makeSplit(bestPara);
+    if (split) return split;
+  }
+
+  const lineBreaks: number[] = [];
+  pos = windowText.indexOf("\n", minPos);
+  while (pos !== -1 && pos <= maxPos) {
+    lineBreaks.push(pos);
+    pos = windowText.indexOf("\n", pos + 1);
+  }
+  const bestLine = pickClosest(lineBreaks);
+  if (bestLine !== null) {
+    const split = makeSplit(bestLine);
+    if (split) return split;
+  }
+
+  const sentenceBreaks: number[] = [];
+  const sentenceRe = /[.!?。！？](?:\s+|$)/g;
+  let match: RegExpExecArray | null;
+  while ((match = sentenceRe.exec(windowText)) !== null) {
+    const endIdx = match.index + match[0].length;
+    if (endIdx >= 140 && endIdx <= 480) {
+      sentenceBreaks.push(endIdx);
+    }
+  }
+  const bestSentence = pickClosest(sentenceBreaks);
+  if (bestSentence !== null) {
+    const split = makeSplit(bestSentence);
+    if (split) return split;
+  }
+
+  return null;
+}
+
 export function buildPostPayload(
   post: PostData,
   media: PreparedMedia,
@@ -317,16 +381,32 @@ export function buildPostPayload(
         },
       });
     } else {
-      children.push({
-        type: COMPONENT_SECTION,
-        components: [{ type: COMPONENT_TEXT_DISPLAY, content: headerText }],
-        accessory: {
-          type: COMPONENT_THUMBNAIL,
-          media: { url: media.avatarUrl },
-        },
-      });
-      if (bodyText) {
-        children.push({ type: COMPONENT_TEXT_DISPLAY, content: bodyText });
+      const leadSplit = bodyText ? splitLeadBodyForSection(bodyText) : null;
+      if (leadSplit) {
+        children.push({
+          type: COMPONENT_SECTION,
+          components: [
+            { type: COMPONENT_TEXT_DISPLAY, content: headerText },
+            { type: COMPONENT_TEXT_DISPLAY, content: leadSplit.lead },
+          ],
+          accessory: {
+            type: COMPONENT_THUMBNAIL,
+            media: { url: media.avatarUrl },
+          },
+        });
+        children.push({ type: COMPONENT_TEXT_DISPLAY, content: leadSplit.rest });
+      } else {
+        children.push({
+          type: COMPONENT_SECTION,
+          components: [{ type: COMPONENT_TEXT_DISPLAY, content: headerText }],
+          accessory: {
+            type: COMPONENT_THUMBNAIL,
+            media: { url: media.avatarUrl },
+          },
+        });
+        if (bodyText) {
+          children.push({ type: COMPONENT_TEXT_DISPLAY, content: bodyText });
+        }
       }
     }
   } else {

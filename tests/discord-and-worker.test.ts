@@ -163,6 +163,30 @@ describe("Components V2 payload builder", () => {
     const serialized = JSON.stringify(payload);
     expect(serialized).toContain("2.4K reactions · 50 comments · 79K views");
     expect(serialized).toContain("Facebook · <t:1735400000:R>");
+
+    // Long post (>1500 chars) with avatar places the opening sentence/paragraph beside the avatar (no blank gap).
+    const longLead = "Opening sentence describing the full background of this post cleanly and clearly. ".repeat(3).trim();
+    const longRest = "Following detailed story body with more context. ".repeat(35).trim();
+    const longPayload = buildPostPayload(
+      { ...post, text: `${longLead}\n\n${longRest}` },
+      {
+        gallery: [],
+        files: [],
+        avatarUrl: "attachment://avatar.jpg",
+        hdVideoLinks: [],
+        totalSourceCount: 0,
+        overflowNote: null,
+        proxyFallbacks: {},
+      },
+      { requesterId: "42", spoiler: false, provider: getProvider("facebook") },
+    );
+    const longChildren = (longPayload.components[0] as { components: Array<Record<string, unknown>> }).components;
+    const longSection = longChildren[0];
+    expect(longSection.type).toBe(9);
+    const longSectionTexts = longSection.components as Array<{ content: string }>;
+    expect(longSectionTexts).toHaveLength(2);
+    expect(longSectionTexts[1].content).toBe(longLead);
+    expect(longChildren[1]).toEqual({ type: 10, content: longRest });
   });
 });
 
