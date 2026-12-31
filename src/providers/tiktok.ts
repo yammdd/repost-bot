@@ -67,13 +67,17 @@ export function parseTikWmResponse(
     const play = resolveTikWmUrl(d.play);
     const chosen = hdPlay ?? play;
     const fallback = hdPlay && play && hdPlay !== play ? play : undefined;
+    const hdSize = typeof d.hd_size === "number" && d.hd_size > 0 ? d.hd_size : undefined;
+    const sdSize = typeof d.size === "number" && d.size > 0 ? d.size : undefined;
     if (chosen) {
       videos.push({
         url: chosen,
         fallbackUrl: fallback,
+        fallbackVariants: fallback ? [{ url: fallback, contentLength: sdSize }] : undefined,
         width: typeof d.width === "number" ? d.width : undefined,
         height: typeof d.height === "number" ? d.height : undefined,
         duration: typeof d.duration === "number" ? d.duration : undefined,
+        contentLength: hdPlay ? hdSize : sdSize,
         thumbnailUrl: resolveTikWmUrl(d.cover),
         mimeType: "video/mp4",
         hasAudio: true,
@@ -161,10 +165,19 @@ export function parseTikTokHtmlFallback(html: string, sourceUrl: string, finalUr
 
         if (ranked.length > 0) {
           const best = ranked[0];
-          const second = ranked.find((r) => r.url !== best.url);
+          const alts = ranked.filter((r) => r.url !== best.url);
           videos.push({
             url: best.url,
-            fallbackUrl: second?.url,
+            fallbackUrl: alts[0]?.url,
+            fallbackVariants:
+              alts.length > 0
+                ? alts.map((r) => ({
+                    url: r.url,
+                    width: r.width || undefined,
+                    height: r.height || undefined,
+                    bitrate: r.bitrate || undefined,
+                  }))
+                : undefined,
             width: best.width || undefined,
             height: best.height || undefined,
             bitrate: best.bitrate || undefined,
@@ -270,7 +283,6 @@ async function fetchTikTok(url: string): Promise<PostData> {
       images: thumb ? [{ url: thumb }] : [],
       videos: [],
       stats: {},
-      notice: "Could not retrieve direct MP4 stream; showing cover preview.",
       extractor: "tiktok_oembed_fallback",
     };
   }

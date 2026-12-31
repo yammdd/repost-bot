@@ -143,7 +143,9 @@ describe("Provider parsers (offline synthetic fixtures)", () => {
           id: "7001",
           title: "Cool clip",
           hdplay: "/video/media/hdplay/7001.mp4",
+          hd_size: 4_500_000,
           play: "https://tikwm.com/sd.mp4",
+          size: 1_800_000,
           duration: 18,
           author: { unique_id: "creator", nickname: "Creator" },
           digg_count: 500,
@@ -152,7 +154,9 @@ describe("Provider parsers (offline synthetic fixtures)", () => {
       "https://vt.tiktok.com/abc/",
     );
     expect(vid?.videos[0].url).toBe("https://www.tikwm.com/video/media/hdplay/7001.mp4");
+    expect(vid?.videos[0].contentLength).toBe(4_500_000);
     expect(vid?.videos[0].fallbackUrl).toBe("https://tikwm.com/sd.mp4");
+    expect(vid?.videos[0].fallbackVariants?.[0].contentLength).toBe(1_800_000);
 
     const slide = parseTikWmResponse(
       {
@@ -304,6 +308,7 @@ describe("Provider parsers (offline synthetic fixtures)", () => {
       "1000",
     );
     expect(ugoira.notice).toContain("Ugoira");
+    expect(ugoira.notice).not.toContain("ffmpeg");
   });
 
   it("Reddit: parses galleries, muxed rxddit video, and rxddit OG fallback", () => {
@@ -648,7 +653,7 @@ describe("Provider parsers (offline synthetic fixtures)", () => {
     expect(post?.images[0].url).toBe("https://media.tumblr.com/big.jpg");
   });
 
-  it("YouTube: returns oEmbed card with maxres thumbnail or Cobalt MP4", () => {
+  it("YouTube: returns clean oEmbed card (no technical notice) or Cobalt MP4", () => {
     const card = parseYouTubeOEmbed(
       { title: "Demo", author_name: "Channel" },
       "https://youtu.be/dQw4w9WgXcQ",
@@ -657,7 +662,7 @@ describe("Provider parsers (offline synthetic fixtures)", () => {
       null,
     );
     expect(card.images[0].url).toContain("maxresdefault.jpg");
-    expect(card.notice).toContain("DASH");
+    expect(card.notice).toBeUndefined();
 
     const withCobalt = parseYouTubeOEmbed(
       { title: "Demo", author_name: "Channel" },
@@ -777,9 +782,41 @@ describe("Provider parsers (offline synthetic fixtures)", () => {
     expect(v.audioContentLength).toBe(480_000);
     expect(v.dashVariants?.map((d) => d.height)).toEqual([1080, 720]);
     expect(v.audioUrl).toBe("https://rr1.googlevideo.com/aud140_main.m4a?range=0-479999");
-    expect(v.fallbackUrl).toBe("https://rr1.googlevideo.com/prog360.mp4");
+    // 360p progressive itag 18 is omitted so YouTube never downgrades to blurry 360p over native 1080p embed.
+    expect(v.fallbackUrl).toBeUndefined();
     expect(v.thumbnailUrl).toBe("https://i.ytimg.com/vi/abc/max.jpg");
     expect(v.hasAudio).toBe(true);
+
+    // Long non-Short YouTube video (>5 min, HD exceeds 19 MiB) returns videos:[] for instant native player.
+    const longYt = parseYouTubePlayerResponse(
+      {
+        playabilityStatus: { status: "OK" },
+        videoDetails: { title: "Long Talk", author: "Speaker", lengthSeconds: "1200" },
+        streamingData: {
+          adaptiveFormats: [
+            {
+              itag: 137,
+              url: "https://rr1.googlevideo.com/long1080.mp4",
+              mimeType: 'video/mp4; codecs="avc1.640028"',
+              width: 1920,
+              height: 1080,
+              contentLength: "180000000",
+            },
+            {
+              itag: 140,
+              url: "https://rr1.googlevideo.com/longaud.m4a",
+              mimeType: 'audio/mp4; codecs="mp4a.40.2"',
+              contentLength: "19000000",
+            },
+          ],
+        },
+      },
+      "https://youtu.be/dQw4w9WgXcQ",
+      "dQw4w9WgXcQ",
+      false,
+      "TestUA",
+    );
+    expect(longYt?.videos).toEqual([]);
   });
 
   it("Reddit: parses DASHPlaylist.mpd and attaches audioUrl + variants for direct muxing", () => {

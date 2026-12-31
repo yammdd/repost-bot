@@ -205,6 +205,19 @@ async function buildSignedOrDirectUrl(
   return { url: targetUrl, isProxied: false };
 }
 
+function estimateVariantBytes(
+  variant: Pick<DashVideoVariant, "contentLength" | "bitrate">,
+  durationSec: number | undefined,
+): number | undefined {
+  if (variant.contentLength !== undefined && variant.contentLength > 0) {
+    return variant.contentLength;
+  }
+  if (!durationSec || durationSec <= 0 || !variant.bitrate || variant.bitrate <= 0) {
+    return undefined;
+  }
+  return Math.ceil(((variant.bitrate * durationSec) / 8) * 1.08);
+}
+
 function prioritizeDashVariants(
   variants: DashVideoVariant[],
   durationSec: number | undefined,
@@ -213,12 +226,6 @@ function prioritizeDashVariants(
 ): DashVideoVariant[] {
   const safe = variants.filter((c) => isSafePublicUrl(c.url));
   if (safe.length === 0) return [];
-
-  const estimateBytes = (c: DashVideoVariant): number | undefined => {
-    if (c.contentLength !== undefined && c.contentLength > 0) return c.contentLength;
-    if (!durationSec || durationSec <= 0 || !c.bitrate || c.bitrate <= 0) return undefined;
-    return Math.ceil(((c.bitrate * durationSec) / 8) * 1.08);
-  };
 
   const isHdOrTop = (c: DashVideoVariant, topArea: number): boolean => {
     const area = (c.width ?? 0) * (c.height ?? 0);
@@ -231,19 +238,24 @@ function prioritizeDashVariants(
   const topArea = safe.reduce((max, c) => Math.max(max, (c.width ?? 0) * (c.height ?? 0)), 0);
   const fitsBase: DashVideoVariant[] = [];
   const fitsMaxOnly: DashVideoVariant[] = [];
-  const unknownOrOversized: DashVideoVariant[] = [];
+  const unknownSize: DashVideoVariant[] = [];
 
   for (const c of safe) {
-    const est = estimateBytes(c);
-    if (est !== undefined && est <= videoCapBase) fitsBase.push(c);
-    else if (est !== undefined && est <= videoCapMax) fitsMaxOnly.push(c);
-    else unknownOrOversized.push(c);
+    const est = estimateVariantBytes(c, durationSec);
+    if (est === undefined) {
+      unknownSize.push(c);
+    } else if (est <= videoCapBase) {
+      fitsBase.push(c);
+    } else if (est <= videoCapMax * 1.15) {
+      fitsMaxOnly.push(c);
+    }
+    // Definitely oversized variants (> videoCapMax * 1.15) are excluded to avoid wasted downloads.
   }
 
   const hasHdInBase = fitsBase.some((c) => isHdOrTop(c, topArea));
   const ordered = hasHdInBase
-    ? [...fitsBase, ...fitsMaxOnly, ...unknownOrOversized]
-    : [...fitsMaxOnly, ...fitsBase, ...unknownOrOversized];
+    ? [...fitsBase, ...fitsMaxOnly, ...unknownSize]
+    : [...fitsMaxOnly, ...fitsBase, ...unknownSize];
 
   return ordered.slice(0, 3);
 }
@@ -381,6 +393,7 @@ export async function preparePostMedia(
       const tryAttachVideo = async (
         videoUrl: string,
         knownLength?: number,
+        estimatedLength?: number | null,
       ): Promise<{ status: "attached" | "too_large" | "timeout" | "failed"; contentLength: number | null }> => {
         if (!isSafePublicUrl(videoUrl)) return { status: "failed", contentLength: null };
         const probeCap = Math.min(singleCap, remaining);
@@ -412,6 +425,12 @@ export async function preparePostMedia(
             }
             // Ignore HEAD failures (many CDNs reject HEAD); proceed to streaming GET with hard cap
           }
+        }
+
+        // Skip downloading when HEAD didn't provide Content-Length but bitrate * duration clearly exceeds cap.
+        if (probedLength === null && estimatedLength && estimatedLength > probeCap * 1.15) {
+          recordSize(estimatedLength);
+          return { status: "too_large", contentLength: null };
         }
 
         const getTimeout = capTimeout(18_000);
@@ -481,6 +500,31 @@ export async function preparePostMedia(
           return { status: "failed", knownSize: largestKnownBytes ?? v.audioContentLength };
         }
 
+        const rawCandidates: DashVideoVariant[] =
+          v.dashVariants && v.dashVariants.length > 0
+            ? v.dashVariants
+            : [{ url: v.url, width: v.width, height: v.height, bitrate: v.bitrate, contentLength: v.contentLength }];
+        const overheadReserve = 65_536;
+        const preVideoCapMax = probeCap - (v.audioContentLength ?? 65_536) - overheadReserve;
+        const preflightCandidates = prioritizeDashVariants(
+          rawCandidates,
+          v.duration,
+          Math.min(preVideoCapMax, DISCORD_BASE_UPLOAD_SAFE_BYTES - (v.audioContentLength ?? 65_536) - overheadReserve),
+          preVideoCapMax,
+        );
+        // Short-circuit before downloading up to 4 MB of audio if every video variant already exceeds cap.
+        if (preflightCandidates.length === 0) {
+          let smallestOversized: number | null = null;
+          for (const c of rawCandidates) {
+            const est = estimateVariantBytes(c, v.duration);
+            if (est !== undefined && est > 0) {
+              recordSize(est);
+              if (smallestOversized === null || est < smallestOversized) smallestOversized = est;
+            }
+          }
+          return { status: "failed", knownSize: smallestOversized ?? largestKnownBytes };
+        }
+
         // Fast HEAD probe avoids pulling 4 MB of audio from long mixes that cannot fit in 19.5 MiB.
         const audioHeadTimeout = capTimeout(4_000);
         if (v.audioContentLength === undefined && audioHeadTimeout >= 1_500) {
@@ -516,18 +560,12 @@ export async function preparePostMedia(
           return { status: "failed", knownSize: largestKnownBytes };
         }
 
-        const overheadReserve = 65_536;
         const videoCapMax = probeCap - audioBytes.byteLength - overheadReserve;
         if (videoCapMax < 100_000) return { status: "failed", knownSize: largestKnownBytes };
         const videoCapBase = Math.min(
           videoCapMax,
           DISCORD_BASE_UPLOAD_SAFE_BYTES - audioBytes.byteLength - overheadReserve,
         );
-
-        const rawCandidates: DashVideoVariant[] =
-          v.dashVariants && v.dashVariants.length > 0
-            ? v.dashVariants
-            : [{ url: v.url, width: v.width, height: v.height, bitrate: v.bitrate, contentLength: v.contentLength }];
         const candidates = prioritizeDashVariants(
           rawCandidates,
           v.duration,
@@ -640,7 +678,6 @@ export async function preparePostMedia(
 
       let primaryStatus: "attached" | "too_large" | "timeout" | "failed";
       let primarySize: number | null = v.contentLength ?? null;
-      let fallbackSize: number | null = null;
 
       if (v.audioUrl) {
         const dashRes = await tryAttachDashMuxedVideo();
@@ -650,7 +687,7 @@ export async function preparePostMedia(
           attached = true;
         }
       } else {
-        const directRes = await tryAttachVideo(v.url, v.contentLength);
+        const directRes = await tryAttachVideo(v.url, v.contentLength, estimatedPrimaryBytes);
         primaryStatus = directRes.status;
         primarySize = directRes.contentLength;
         if (directRes.status === "attached") {
@@ -658,50 +695,107 @@ export async function preparePostMedia(
         }
       }
 
-      if (!attached && fallbackUrl) {
+      // Build ordered fallback variants (progressive lower resolutions) for long or failed videos.
+      const fallbackVariants: DashVideoVariant[] = [];
+      const seenFallback = new Set<string>([v.url]);
+      for (const fv of v.fallbackVariants ?? []) {
+        if (fv.url && !seenFallback.has(fv.url) && isSafePublicUrl(fv.url)) {
+          seenFallback.add(fv.url);
+          fallbackVariants.push(fv);
+        }
+      }
+      if (fallbackUrl && !seenFallback.has(fallbackUrl)) {
+        seenFallback.add(fallbackUrl);
+        fallbackVariants.unshift({ url: fallbackUrl });
+      }
+
+      interface ProxyCandidate {
+        url: string;
+        size: number | null;
+        estimated: number | null;
+        usedFallback: boolean;
+        width?: number;
+        height?: number;
+      }
+
+      const probedFallbacks: ProxyCandidate[] = [];
+      if (!attached && fallbackVariants.length > 0) {
         const shouldTryFallback =
           Boolean(v.audioUrl) ||
           primaryStatus === "failed" ||
           !(await canProxyVideoInline(v.url, primarySize, estimatedPrimaryBytes));
         if (shouldTryFallback) {
-          const fbRes = await tryAttachVideo(fallbackUrl);
-          fallbackSize = fbRes.contentLength;
-          if (fbRes.status === "attached") {
-            attached = true;
+          for (const fb of fallbackVariants.slice(0, 3)) {
+            const fbEst = estimateVariantBytes(fb, v.duration) ?? null;
+            const fbRes = await tryAttachVideo(fb.url, fb.contentLength, fbEst);
+            if (fbRes.status === "attached") {
+              attached = true;
+              break;
+            }
+            const candidate: ProxyCandidate = {
+              url: fb.url,
+              size: fbRes.contentLength ?? fb.contentLength ?? null,
+              estimated: fbEst,
+              usedFallback: true,
+              width: fb.width,
+              height: fb.height,
+            };
+            probedFallbacks.push(candidate);
+            // Stop probing smaller resolutions once we have a playable <=48 MiB inline fallback.
+            if (
+              fbRes.status === "too_large" &&
+              (await canProxyVideoInline(candidate.url, candidate.size, candidate.estimated))
+            ) {
+              break;
+            }
           }
         }
       }
 
       if (!attached) {
-        const primaryProxy = {
+        const primaryProxy: ProxyCandidate = {
           url: v.url,
           size: primarySize,
           estimated: estimatedPrimaryBytes,
           usedFallback: false,
+          width: v.width,
+          height: v.height,
         };
-        const fallbackProxy = fallbackUrl
-          ? { url: fallbackUrl, size: fallbackSize, estimated: null, usedFallback: true }
-          : null;
+        const unprobedFallbacks: ProxyCandidate[] =
+          probedFallbacks.length > 0
+            ? probedFallbacks
+            : fallbackVariants.slice(0, 2).map((fb) => ({
+                url: fb.url,
+                size: fb.contentLength ?? null,
+                estimated: estimateVariantBytes(fb, v.duration) ?? null,
+                usedFallback: true,
+                width: fb.width,
+                height: fb.height,
+              }));
         // Never proxy a video-only DASH track when muxing failed; only proxy a muxed fallback.
-        const proxyOrder = v.audioUrl
-          ? fallbackProxy
-            ? [fallbackProxy]
-            : []
-          : primaryStatus === "failed" && fallbackProxy
-            ? [fallbackProxy, primaryProxy]
-            : [primaryProxy, fallbackProxy];
+        const proxyOrder: ProxyCandidate[] = v.audioUrl
+          ? unprobedFallbacks
+          : primaryStatus === "failed"
+            ? [...unprobedFallbacks, primaryProxy]
+            : [primaryProxy, ...unprobedFallbacks];
 
         let proxied: {
           target: { url: string; isProxied: boolean };
           url: string;
           usedFallback: boolean;
+          width?: number;
+          height?: number;
         } | null = null;
 
         for (const cand of proxyOrder) {
-          if (!cand) continue;
           const ok = await canProxyVideoInline(cand.url, cand.size, cand.estimated);
           if (ok) {
-            proxied = { ...ok, usedFallback: cand.usedFallback };
+            proxied = {
+              ...ok,
+              usedFallback: cand.usedFallback,
+              width: cand.width,
+              height: cand.height,
+            };
             break;
           }
         }
@@ -716,13 +810,14 @@ export async function preparePostMedia(
             originalUrl: proxied.url,
           });
           let baseLabel = "Original Video";
-          if (!proxied.usedFallback) {
-            const shortSide = v.width && v.height ? Math.min(v.width, v.height) : v.height;
-            if (shortSide && shortSide >= 2160) baseLabel = `4K Video (${shortSide}p)`;
-            else if (shortSide && shortSide >= 1440) baseLabel = `2K Video (${shortSide}p)`;
-            else if (shortSide && shortSide >= 720) baseLabel = `HD Video (${shortSide}p)`;
-            else if (shortSide && shortSide > 0) baseLabel = `Video (${shortSide}p)`;
-          }
+          const shortSide =
+            proxied.width && proxied.height
+              ? Math.min(proxied.width, proxied.height)
+              : proxied.height;
+          if (shortSide && shortSide >= 2160) baseLabel = `4K Video (${shortSide}p)`;
+          else if (shortSide && shortSide >= 1440) baseLabel = `2K Video (${shortSide}p)`;
+          else if (shortSide && shortSide >= 720) baseLabel = `HD Video (${shortSide}p)`;
+          else if (shortSide && shortSide > 0 && !proxied.usedFallback) baseLabel = `Video (${shortSide}p)`;
           const label =
             videos.length > 1
               ? baseLabel.replace("Video", `Video ${videoIdx}`)
@@ -743,10 +838,9 @@ export async function preparePostMedia(
             if (largestKnownBytes === null && estimatedPrimaryBytes !== null) {
               recordSize(estimatedPrimaryBytes);
             }
-            videoNotice =
-              largestKnownBytes && largestKnownBytes > MAX_PROXY_UNFURL_BYTES
-                ? `-# Video is ${formatBytesShort(largestKnownBytes)} and exceeds Discord's inline playback limit. Open the original post to watch.`
-                : "-# Video could not be embedded inline. Open the original post to watch.";
+            if (largestKnownBytes && largestKnownBytes > MAX_PROXY_UNFURL_BYTES) {
+              videoNotice = `-# Full video (${formatBytesShort(largestKnownBytes)}) exceeds Discord's inline limit.`;
+            }
           }
         }
       }
@@ -818,7 +912,7 @@ export async function preparePostMedia(
 
   const overflowNote =
     gallery.length > 0 && totalCount > gallery.length
-      ? `-# Showing ${gallery.length} of ${totalCount} media items. Open the original post to view all.`
+      ? `-# Showing ${gallery.length} of ${totalCount} items`
       : null;
 
   return {

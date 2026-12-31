@@ -1,6 +1,6 @@
 /** YouTube Shorts & Video extractor via Cobalt (optional), InnerTube DASH mux, and oEmbed fallback. */
 
-import { API_HEADERS, isSafePublicUrl, safeFetch } from "../http.js";
+import { API_HEADERS, isSafePublicUrl, parsePositiveInt, safeFetch } from "../http.js";
 import {
   CrawlError,
   type DashVideoVariant,
@@ -101,23 +101,23 @@ interface YtRawFormat {
   audioTrack?: { audioIsDefault?: boolean };
 }
 
+const YT_MAX_ATTACH_BYTES = 19 * 1024 * 1024;
+const YT_DIRECT_MAX_DURATION_SEC = 300;
+
 function parseCodec(mimeType: string | undefined): string | undefined {
   if (!mimeType) return undefined;
   const m = /codecs="([^"]+)"/i.exec(mimeType);
   return m?.[1];
 }
 
-function parsePositiveNumber(raw: unknown): number | undefined {
-  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) return raw;
-  if (typeof raw === "string" && /^\d+$/.test(raw)) {
-    const n = Number(raw);
-    return Number.isFinite(n) && n > 0 ? n : undefined;
-  }
-  return undefined;
+function ytCodecRank(mimeType: string): number {
+  if (mimeType.includes("avc1") || mimeType.includes("avc3")) return 2;
+  if (mimeType.includes("av01")) return 1;
+  return 0;
 }
 
 function appendFullRangeParam(rawUrl: string, contentLength: unknown): string {
-  const len = parsePositiveNumber(contentLength);
+  const len = parsePositiveInt(contentLength);
   if (!len) return rawUrl;
   try {
     const parsed = new URL(rawUrl);
@@ -173,19 +173,23 @@ export function parseYouTubePlayerResponse(
     .filter((f) => (f.mimeType ?? "").toLowerCase().startsWith("video/mp4"))
     .sort((a, b) => (b.height ?? 0) - (a.height ?? 0) || (b.bitrate ?? 0) - (a.bitrate ?? 0));
 
-  const videoMap = new Map<string, DashVideoVariant>();
+  const videoMap = new Map<string, DashVideoVariant & { codecRank: number }>();
   for (const f of rawAdaptive) {
     if (typeof f?.url !== "string" || !f.url.startsWith("http")) continue;
     const mime = (f.mimeType ?? "").toLowerCase();
-    // Prefer H.264/AVC1 for broad Discord & browser MP4 playback compatibility.
-    if (!mime.startsWith("video/mp4") || !mime.includes("avc1")) continue;
-    const w = parsePositiveNumber(f.width);
-    const h = parsePositiveNumber(f.height);
-    const bitrate = parsePositiveNumber(f.bitrate ?? f.averageBitrate);
-    const contentLength = parsePositiveNumber(f.contentLength);
+    const codecRank = mime.startsWith("video/mp4") ? ytCodecRank(mime) : 0;
+    if (codecRank === 0) continue;
+    const w = parsePositiveInt(f.width);
+    const h = parsePositiveInt(f.height);
+    const bitrate = parsePositiveInt(f.bitrate ?? f.averageBitrate);
+    const contentLength = parsePositiveInt(f.contentLength);
     const key = `${w ?? 0}x${h ?? 0}`;
     const existing = videoMap.get(key);
-    if (!existing || (bitrate ?? 0) > (existing.bitrate ?? 0)) {
+    if (
+      !existing ||
+      codecRank > existing.codecRank ||
+      (codecRank === existing.codecRank && (bitrate ?? 0) > (existing.bitrate ?? 0))
+    ) {
       videoMap.set(key, {
         // Explicit range query bypasses YouTube's un-ranged stream throttling while returning HTTP 200.
         url: appendFullRangeParam(f.url, f.contentLength),
@@ -194,14 +198,18 @@ export function parseYouTubePlayerResponse(
         bitrate,
         codecs: parseCodec(f.mimeType),
         contentLength,
+        codecRank,
       });
     }
   }
-  const dashVariants = [...videoMap.values()].sort((a, b) => {
-    const areaDiff = (b.width ?? 0) * (b.height ?? 0) - (a.width ?? 0) * (a.height ?? 0);
-    if (areaDiff !== 0) return areaDiff;
-    return (b.bitrate ?? 0) - (a.bitrate ?? 0);
-  });
+  const dashVariants: DashVideoVariant[] = [...videoMap.values()]
+    .sort((a, b) => {
+      const areaDiff = (b.width ?? 0) * (b.height ?? 0) - (a.width ?? 0) * (a.height ?? 0);
+      if (areaDiff !== 0) return areaDiff;
+      if (b.codecRank !== a.codecRank) return b.codecRank - a.codecRank;
+      return (b.bitrate ?? 0) - (a.bitrate ?? 0);
+    })
+    .map(({ codecRank: _rank, ...variant }) => variant);
 
   const audioCandidates = rawAdaptive
     .filter((f) => typeof f?.url === "string" && f.url.startsWith("http"))
@@ -220,34 +228,59 @@ export function parseYouTubePlayerResponse(
       const itag140A = a.itag === 140 ? 1 : 0;
       const itag140B = b.itag === 140 ? 1 : 0;
       if (itag140B !== itag140A) return itag140B - itag140A;
-      const brA = parsePositiveNumber(a.bitrate ?? a.averageBitrate) ?? 0;
-      const brB = parsePositiveNumber(b.bitrate ?? b.averageBitrate) ?? 0;
+      const brA = parsePositiveInt(a.bitrate ?? a.averageBitrate) ?? 0;
+      const brB = parsePositiveInt(b.bitrate ?? b.averageBitrate) ?? 0;
       return brB - brA;
     });
   const bestAudio = audioCandidates[0];
   const bestAudioUrl = bestAudio?.url
     ? appendFullRangeParam(bestAudio.url, bestAudio.contentLength)
     : undefined;
-  const bestAudioContentLength = parsePositiveNumber(bestAudio?.contentLength);
+  const bestAudioContentLength = parsePositiveInt(bestAudio?.contentLength);
   const bestProg = progressive[0];
+  const bestHdProg =
+    bestProg && (parsePositiveInt(bestProg.height) ?? 0) >= 720 ? bestProg : undefined;
 
   const details = (player.videoDetails ?? {}) as Record<string, unknown>;
-  const duration = parsePositiveNumber(details.lengthSeconds);
-  const views = parsePositiveNumber(details.viewCount);
+  const duration = parsePositiveInt(details.lengthSeconds);
+  const views = parsePositiveInt(details.viewCount);
   const thumb = pickBestThumbnail(details, id);
   const title = typeof details.title === "string" ? details.title.trim() : "";
   const channelId = typeof details.channelId === "string" ? details.channelId : undefined;
   const authorName = typeof details.author === "string" ? details.author.trim() : "YouTube";
 
+  // Keep only >=720p variants for YouTube direct attach; long/oversized videos fall back to Discord's native 1080p/4K player.
+  const hdDashVariants = dashVariants.filter(
+    (v) => Math.min(v.width ?? 0, v.height ?? 0) >= 720 || Math.max(v.width ?? 0, v.height ?? 0) >= 1280,
+  );
+  const selectedDash = hdDashVariants.length > 0 ? hdDashVariants : dashVariants;
+  const hasAttachableDash =
+    selectedDash.length > 0 &&
+    Boolean(bestAudioUrl) &&
+    !(
+      !isShort &&
+      duration !== undefined &&
+      duration > YT_DIRECT_MAX_DURATION_SEC &&
+      selectedDash.every((v) => {
+        const vidBytes =
+          v.contentLength ??
+          (v.bitrate ? Math.ceil((v.bitrate * duration) / 8) : undefined);
+        const total = (vidBytes ?? 0) + (bestAudioContentLength ?? 0);
+        return vidBytes !== undefined && total > YT_MAX_ATTACH_BYTES;
+      })
+    );
+
   const videos: MediaVideo[] = [];
   const reqHeaders = { "User-Agent": userAgent };
-  if (dashVariants.length > 0 && bestAudioUrl) {
-    const top = dashVariants[0];
+  if (hasAttachableDash && bestAudioUrl) {
+    const top = selectedDash[0];
     videos.push({
       url: top.url,
       audioUrl: bestAudioUrl,
-      dashVariants,
-      fallbackUrl: bestProg?.url,
+      dashVariants: selectedDash,
+      fallbackUrl: bestHdProg?.url
+        ? appendFullRangeParam(bestHdProg.url, bestHdProg.contentLength)
+        : undefined,
       width: top.width,
       height: top.height,
       bitrate: top.bitrate,
@@ -259,13 +292,13 @@ export function parseYouTubePlayerResponse(
       mimeType: "video/mp4",
       hasAudio: true,
     });
-  } else if (bestProg?.url) {
+  } else if (bestHdProg?.url) {
     videos.push({
-      url: bestProg.url,
-      width: parsePositiveNumber(bestProg.width),
-      height: parsePositiveNumber(bestProg.height),
-      bitrate: parsePositiveNumber(bestProg.bitrate ?? bestProg.averageBitrate),
-      contentLength: parsePositiveNumber(bestProg.contentLength),
+      url: appendFullRangeParam(bestHdProg.url, bestHdProg.contentLength),
+      width: parsePositiveInt(bestHdProg.width),
+      height: parsePositiveInt(bestHdProg.height),
+      bitrate: parsePositiveInt(bestHdProg.bitrate ?? bestHdProg.averageBitrate),
+      contentLength: parsePositiveInt(bestHdProg.contentLength),
       duration,
       thumbnailUrl: thumb,
       headers: reqHeaders,
@@ -273,8 +306,6 @@ export function parseYouTubePlayerResponse(
       hasAudio: true,
     });
   }
-
-  if (videos.length === 0) return null;
 
   const permalink = isShort
     ? `https://www.youtube.com/shorts/${id}`
@@ -380,7 +411,6 @@ export function parseYouTubeOEmbed(
   id: string,
   isShort: boolean,
   cobaltVideo: MediaVideo | null,
-  fallbackNotice?: string,
 ): PostData {
   const permalink = isShort
     ? `https://www.youtube.com/shorts/${id}`
@@ -400,10 +430,6 @@ export function parseYouTubeOEmbed(
     images: cobaltVideo ? [] : [{ url: thumb }],
     videos: cobaltVideo ? [cobaltVideo] : [],
     totalMediaCount: 1,
-    notice: cobaltVideo
-      ? undefined
-      : (fallbackNotice ??
-        "YouTube 1080p uses split DASH streams (requires ffmpeg/Cobalt). Showing maxres thumbnail."),
     stats: {},
     extractor: cobaltVideo ? "youtube_oembed_cobalt" : "youtube_oembed",
   };
@@ -415,13 +441,15 @@ async function fetchYouTube(url: string, ctx: FetchContext): Promise<PostData> {
     throw new CrawlError(`Not a valid YouTube URL: ${url}`, "parse_failed");
   }
   const canonical = `https://www.youtube.com/watch?v=${info.id}`;
+  const hasCobalt = Boolean(ctx.env.COBALT_API_URL?.trim());
 
-  const [oembedResp, cobaltVideo] = await Promise.all([
+  const [oembedResp, cobaltVideo, innerTubePost] = await Promise.all([
     safeFetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(canonical)}&format=json`, {
       headers: API_HEADERS,
       maxBytes: 256_000,
     }),
-    tryFetchViaCobalt(canonical, ctx),
+    hasCobalt ? tryFetchViaCobalt(canonical, ctx) : Promise.resolve(null),
+    hasCobalt ? Promise.resolve(null) : tryFetchViaInnerTube(url, info.id, info.isShort),
   ]);
 
   if (oembedResp.status === 404 || oembedResp.status === 400) {
@@ -436,22 +464,15 @@ async function fetchYouTube(url: string, ctx: FetchContext): Promise<PostData> {
     return parseYouTubeOEmbed(oe, url, info.id, info.isShort, cobaltVideo);
   }
 
-  const innerTubePost = await tryFetchViaInnerTube(url, info.id, info.isShort);
-  if (innerTubePost) {
-    if (!innerTubePost.authorUrl && typeof oe.author_url === "string") {
-      innerTubePost.authorUrl = oe.author_url;
+  const resolvedInnerTube = innerTubePost ?? (hasCobalt ? await tryFetchViaInnerTube(url, info.id, info.isShort) : null);
+  if (resolvedInnerTube) {
+    if (!resolvedInnerTube.authorUrl && typeof oe.author_url === "string") {
+      resolvedInnerTube.authorUrl = oe.author_url;
     }
-    return innerTubePost;
+    return resolvedInnerTube;
   }
 
-  return parseYouTubeOEmbed(
-    oe,
-    url,
-    info.id,
-    info.isShort,
-    null,
-    "YouTube blocked direct video extraction from this server IP. Showing maxres thumbnail (configure COBALT_API_URL for fallback).",
-  );
+  return parseYouTubeOEmbed(oe, url, info.id, info.isShort, null);
 }
 
 export const youtubeProvider: PlatformProvider = {

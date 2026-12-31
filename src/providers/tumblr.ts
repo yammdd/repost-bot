@@ -9,7 +9,7 @@ import {
   type PostData,
 } from "../types.js";
 
-const TUMBLR_POST_RE = /^\/[A-Za-z0-9_-]+\/\d+/;
+const TUMBLR_POST_RE = /^\/(?:blog\/view\/)?[A-Za-z0-9_-]+\/\d+/;
 const TUMBLR_SUB_POST_RE = /^\/post\/\d+/;
 
 export function canHandleTumblr(rawUrl: string): boolean {

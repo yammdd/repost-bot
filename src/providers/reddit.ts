@@ -6,6 +6,8 @@ import {
   DISCORD_BOT_UA,
   decodeHtmlEntities,
   extractMetaTags,
+  parsePositiveInt,
+  parseXmlAttr,
   safeFetch,
 } from "../http.js";
 import {
@@ -91,18 +93,6 @@ function extractGalleryImages(post: Record<string, unknown>): MediaImage[] {
 export interface RedditDashStreams {
   videos: DashVideoVariant[];
   audioUrl?: string;
-}
-
-function parseXmlAttr(tag: string, name: string): string | undefined {
-  const re = new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"`, "i");
-  const m = re.exec(tag);
-  return m?.[1] ? decodeHtmlEntities(m[1]) : undefined;
-}
-
-function parsePositiveInt(raw?: string): number | undefined {
-  if (!raw || !/^\d+$/.test(raw)) return undefined;
-  const n = Number.parseInt(raw, 10);
-  return Number.isFinite(n) && n > 0 ? n : undefined;
 }
 
 function resolveRedditDashBaseUrl(fallbackOrDashUrl: string): string | null {
@@ -252,7 +242,6 @@ export function parseRedditPostData(
   const images: MediaImage[] = [];
   const videos: MediaVideo[] = [];
   let externalLink: ExternalLink | undefined;
-  let notice: string | undefined;
 
   if (post.is_gallery === true) {
     images.push(...extractGalleryImages(post));
@@ -269,8 +258,9 @@ export function parseRedditPostData(
     const height = typeof redditVideo?.height === "number" ? redditVideo.height : undefined;
     const duration = typeof redditVideo?.duration === "number" ? redditVideo.duration : undefined;
     const thumbnailUrl = extractRedditThumbnail(post);
+    const sourceHasAudio = redditVideo?.has_audio !== false;
 
-    if (dashStreams && dashStreams.videos.length > 0 && dashStreams.audioUrl) {
+    if (sourceHasAudio && dashStreams && dashStreams.videos.length > 0 && dashStreams.audioUrl) {
       const top = dashStreams.videos[0];
       videos.push({
         url: top.url,
@@ -285,7 +275,7 @@ export function parseRedditPostData(
         mimeType: "video/mp4",
         hasAudio: true,
       });
-    } else if (muxedVideoUrl && muxedVideoUrl.startsWith("http")) {
+    } else if (sourceHasAudio && muxedVideoUrl && muxedVideoUrl.startsWith("http")) {
       videos.push({
         url: muxedVideoUrl,
         fallbackUrl: fallbackRaw,
@@ -306,7 +296,6 @@ export function parseRedditPostData(
         mimeType: "video/mp4",
         hasAudio: false,
       });
-      notice = "Reddit source serves split DASH audio; video plays muted if mux proxy is unavailable.";
     }
   } else if (typeof post.url_overridden_by_dest === "string") {
     const dest = decodeHtmlEntities(post.url_overridden_by_dest);
@@ -361,7 +350,6 @@ export function parseRedditPostData(
       reactions: typeof post.score === "number" ? post.score : undefined,
       comments: typeof post.num_comments === "number" ? post.num_comments : undefined,
     },
-    notice,
     extractor: "reddit_json_api",
   };
 }
@@ -463,7 +451,8 @@ async function fetchReddit(url: string): Promise<PostData> {
 
         let muxed: string | undefined;
         let dashStreams: RedditDashStreams | undefined;
-        if (post.is_video === true || crosspost?.is_video === true || redditVideo) {
+        const sourceHasAudio = redditVideo?.has_audio !== false;
+        if (sourceHasAudio && (post.is_video === true || crosspost?.is_video === true || redditVideo)) {
           [dashStreams, muxed] = await Promise.all([
             redditVideo ? fetchRedditDashStreams(redditVideo) : Promise.resolve(undefined),
             fetchRxdditOgVideo(postId),

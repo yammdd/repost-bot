@@ -10,6 +10,7 @@ import {
 } from "../http.js";
 import {
   CrawlError,
+  type DashVideoVariant,
   type ExternalLink,
   type MediaImage,
   type MediaVideo,
@@ -76,13 +77,21 @@ function bestCandidateVideo(obj: Record<string, unknown>): MediaVideo | null {
 
   const sorted = [...valid].sort((a, b) => (b.width ?? 0) * (b.height ?? 0) - (a.width ?? 0) * (a.height ?? 0));
   const chosen = sorted[0];
-  const second = sorted.find((v) => v.url !== chosen.url);
+  const alts: DashVideoVariant[] = sorted
+    .filter((v) => v.url !== chosen.url)
+    .map((v) => ({ url: v.url, width: v.width, height: v.height }));
   const thumb = bestCandidateImage(obj)?.url;
+  const duration =
+    typeof obj.video_duration === "number" && obj.video_duration > 0
+      ? Math.round(obj.video_duration)
+      : undefined;
   return {
     url: chosen.url,
-    fallbackUrl: second?.url,
+    fallbackUrl: alts[0]?.url,
+    fallbackVariants: alts.length > 0 ? alts : undefined,
     width: chosen.width,
     height: chosen.height,
+    duration,
     thumbnailUrl: thumb,
     mimeType: "video/mp4",
     hasAudio: true,

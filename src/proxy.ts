@@ -289,7 +289,10 @@ export async function handleMediaProxy(
       continue;
     }
 
-    if (request.method === "HEAD" && (resp.status === 403 || resp.status === 405)) {
+    if (
+      request.method === "HEAD" &&
+      (resp.status === 403 || resp.status === 405 || resp.status === 501 || resp.status === 503)
+    ) {
       const rangeHeaders = new Headers(upstreamHeaders);
       rangeHeaders.set("Range", "bytes=0-0");
       const retryResp = await fetch(current, {

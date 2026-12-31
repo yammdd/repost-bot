@@ -138,18 +138,6 @@ function findChild(boxes: Mp4Box[], type: string): Mp4Box | undefined {
   return boxes.find((b) => b.type === type);
 }
 
-function concatBytes(parts: Uint8Array[]): Uint8Array {
-  let total = 0;
-  for (const p of parts) total += p.byteLength;
-  const out = new Uint8Array(total);
-  let off = 0;
-  for (const p of parts) {
-    out.set(p, off);
-    off += p.byteLength;
-  }
-  return out;
-}
-
 function makeBox(type: string, ...payloads: Uint8Array[]): Uint8Array {
   let payloadLen = 0;
   for (const p of payloads) payloadLen += p.byteLength;
@@ -1081,5 +1069,3 @@ export function muxMp4Streams(videoBytes: Uint8Array, audioBytes: Uint8Array): U
 
   return out;
 }
-
-export { concatBytes };

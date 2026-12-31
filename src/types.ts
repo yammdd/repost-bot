@@ -60,6 +60,7 @@ export interface DashVideoVariant {
 export interface MediaVideo {
   url: string;
   fallbackUrl?: string;
+  fallbackVariants?: DashVideoVariant[];
   audioUrl?: string;
   dashVariants?: DashVideoVariant[];
   width?: number;

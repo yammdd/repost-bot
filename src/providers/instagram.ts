@@ -12,6 +12,7 @@ import {
 } from "../http.js";
 import {
   CrawlError,
+  type DashVideoVariant,
   type FetchContext,
   type MediaImage,
   type MediaVideo,
@@ -31,7 +32,9 @@ const IG_HOSTS = new Set([
 const POST_RE = /^\/(?:[A-Za-z0-9._]+\/)?(?:p|reel|reels|tv)\/(?<code>[A-Za-z0-9_-]+)/i;
 const SHARE_RE = /^\/share\/(?:p|reel|reels)?\/?(?<code>[A-Za-z0-9_-]+)/i;
 
-export function extractInstagramCode(rawUrl: string): { code: string; isReel: boolean } | null {
+export function extractInstagramCode(
+  rawUrl: string,
+): { code: string; isReel: boolean; isShare: boolean } | null {
   try {
     const parsed = new URL(rawUrl);
     if (!IG_HOSTS.has(parsed.hostname.toLowerCase())) return null;
@@ -40,6 +43,7 @@ export function extractInstagramCode(rawUrl: string): { code: string; isReel: bo
       return {
         code: m.groups.code,
         isReel: /\/reels?\//i.test(parsed.pathname),
+        isShare: false,
       };
     }
     const sm = SHARE_RE.exec(parsed.pathname);
@@ -47,6 +51,7 @@ export function extractInstagramCode(rawUrl: string): { code: string; isReel: bo
       return {
         code: sm.groups.code,
         isReel: /\/reel/i.test(parsed.pathname),
+        isShare: true,
       };
     }
   } catch {
@@ -77,14 +82,25 @@ function pickBestInstagramVideo(node: Record<string, unknown>): MediaVideo | nul
 
   const dims = (node.dimensions ?? {}) as Record<string, unknown>;
   const thumb = typeof node.display_url === "string" ? node.display_url : undefined;
+  const duration =
+    typeof node.video_duration === "number" && node.video_duration > 0
+      ? Math.round(node.video_duration)
+      : undefined;
   if (ranked.length > 0) {
     const best = ranked[0];
-    const second = ranked.find((v) => v.url !== best.url);
+    const alts: DashVideoVariant[] = ranked
+      .filter((v) => v.url !== best.url)
+      .map((v) => ({ url: v.url, width: v.width || undefined, height: v.height || undefined }));
+    if (typeof node.video_url === "string" && node.video_url !== best.url && !alts.some((a) => a.url === node.video_url)) {
+      alts.push({ url: node.video_url });
+    }
     return {
       url: best.url,
-      fallbackUrl: second?.url ?? (typeof node.video_url === "string" && node.video_url !== best.url ? node.video_url : undefined),
+      fallbackUrl: alts[0]?.url,
+      fallbackVariants: alts.length > 0 ? alts : undefined,
       width: best.width || (typeof dims.width === "number" ? dims.width : undefined),
       height: best.height || (typeof dims.height === "number" ? dims.height : undefined),
+      duration,
       thumbnailUrl: thumb,
       mimeType: "video/mp4",
       hasAudio: true,
@@ -95,6 +111,7 @@ function pickBestInstagramVideo(node: Record<string, unknown>): MediaVideo | nul
       url: node.video_url,
       width: typeof dims.width === "number" ? dims.width : undefined,
       height: typeof dims.height === "number" ? dims.height : undefined,
+      duration,
       thumbnailUrl: thumb,
       mimeType: "video/mp4",
       hasAudio: true,
@@ -322,10 +339,29 @@ export function parseInstagramProxyOg(
 }
 
 async function fetchInstagram(url: string, ctx: FetchContext): Promise<PostData> {
-  const parsedInfo = extractInstagramCode(url);
+  let parsedInfo = extractInstagramCode(url);
   if (!parsedInfo) {
     throw new CrawlError(`Not a valid Instagram post/reel URL: ${url}`, "parse_failed");
   }
+
+  // Resolve opaque /share/reel/<token> links to canonical shortcodes first.
+  if (parsedInfo.isShare) {
+    try {
+      const head = await safeFetch(url, {
+        method: "HEAD",
+        headers: BROWSER_HEADERS,
+        maxBytes: 1,
+        timeoutMs: 6_000,
+      });
+      const resolved = extractInstagramCode(head.url);
+      if (resolved && !resolved.isShare) {
+        parsedInfo = resolved;
+      }
+    } catch {
+      // Keep original code if redirect resolution fails
+    }
+  }
+
   const { code, isReel } = parsedInfo;
 
   // Tier 1: Direct Instagram embed/captioned endpoint (supports optional IG_COOKIE)

@@ -521,6 +521,18 @@ export function buildPostPayload(
   };
 }
 
+function extractYouTubeTimestamp(rawUrl?: string): string | null {
+  if (!rawUrl) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    const t = parsed.searchParams.get("t") ?? parsed.searchParams.get("start");
+    if (t && /^[0-9hms]+$/i.test(t)) return t;
+  } catch {
+    // Ignore malformed URLs
+  }
+  return null;
+}
+
 /** Build a standard (non-V2) message payload so Discord natively embeds YouTube's interactive player. */
 export function buildNativeYouTubePayload(
   post: PostData,
@@ -531,8 +543,9 @@ export function buildNativeYouTubePayload(
     translationBadge?: string;
   },
 ): Record<string, unknown> {
+  const ts = extractYouTubeTimestamp(post.sourceUrl);
   const watchUrl = post.postId
-    ? `https://www.youtube.com/watch?v=${post.postId}`
+    ? `https://www.youtube.com/watch?v=${post.postId}${ts ? `&t=${encodeURIComponent(ts)}` : ""}`
     : (post.permalinkUrl ?? post.finalUrl ?? post.sourceUrl);
   const urlLine = options.spoiler ? `||${watchUrl}||` : watchUrl;
 
@@ -585,6 +598,21 @@ export function rewriteAttachmentsToProxy(
   return replaceUrl(payload) as ComponentsV2Payload;
 }
 
+function collectAttachmentUrls(node: unknown, out: Set<string>): void {
+  if (Array.isArray(node)) {
+    for (const item of node) collectAttachmentUrls(item, out);
+    return;
+  }
+  if (!node || typeof node !== "object") return;
+  for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+    if (k === "url" && typeof v === "string" && v.startsWith("attachment://")) {
+      out.add(v);
+    } else {
+      collectAttachmentUrls(v, out);
+    }
+  }
+}
+
 export async function editOriginalInteraction(
   appId: string,
   token: string,
@@ -619,12 +647,18 @@ export async function editOriginalInteraction(
   });
 
   if (resp.status === 413 && Object.keys(proxyFallbacks).length > 0) {
-    const fallbackPayload = rewriteAttachmentsToProxy(payload, proxyFallbacks);
-    return await fetch(endpoint, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(fallbackPayload),
-    });
+    const referenced = new Set<string>();
+    collectAttachmentUrls(payload, referenced);
+    const allRewritable =
+      referenced.size > 0 && [...referenced].every((url) => Boolean(proxyFallbacks[url]));
+    if (allRewritable) {
+      const fallbackPayload = rewriteAttachmentsToProxy(payload, proxyFallbacks);
+      return await fetch(endpoint, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(fallbackPayload),
+      });
+    }
   }
 
   return resp;

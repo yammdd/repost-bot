@@ -262,7 +262,7 @@ describe("UnifiedLLMClient & post translator", () => {
       store,
     });
     expect(skipped.translated).toBe(false);
-    expect(skipped.notice).toContain("No caption text");
+    expect(skipped.notice).toBeUndefined();
     expect(fetchMock).not.toHaveBeenCalled();
 
     const originalPost: PostData = {

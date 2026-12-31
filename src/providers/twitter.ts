@@ -3,6 +3,7 @@
 import { API_HEADERS, cleanUrl, safeFetch } from "../http.js";
 import {
   CrawlError,
+  type DashVideoVariant,
   type MediaImage,
   type MediaVideo,
   type PlatformProvider,
@@ -74,7 +75,14 @@ export function selectBestTwitterVideoVariant(
   variants: FxVariant[] | undefined,
   fallbackUrl: string,
   formats?: FxFormat[],
-): { url: string; fallbackUrl?: string; bitrate?: number; width?: number; height?: number } {
+): {
+  url: string;
+  fallbackUrl?: string;
+  fallbackVariants?: DashVideoVariant[];
+  bitrate?: number;
+  width?: number;
+  height?: number;
+} {
   const byUrl = new Map<string, { url: string; bitrate: number; width: number; height: number; area: number }>();
 
   const addCandidate = (url: string | undefined, bitrate?: number): void => {
@@ -107,10 +115,20 @@ export function selectBestTwitterVideoVariant(
 
   const enriched = [...byUrl.values()].sort((a, b) => b.area - a.area || b.bitrate - a.bitrate);
   const chosen = enriched[0];
-  const second = enriched.find((v) => v.url !== chosen.url);
+  const alts = enriched.filter((v) => v.url !== chosen.url);
+  const fallbackVariants: DashVideoVariant[] = alts.map((v) => ({
+    url: v.url,
+    width: v.width || undefined,
+    height: v.height || undefined,
+    bitrate: v.bitrate || undefined,
+  }));
+  if (fallbackUrl && fallbackUrl !== chosen.url && !fallbackVariants.some((v) => v.url === fallbackUrl)) {
+    fallbackVariants.push({ url: fallbackUrl });
+  }
   return {
     url: chosen.url,
-    fallbackUrl: second?.url ?? (fallbackUrl && fallbackUrl !== chosen.url ? fallbackUrl : undefined),
+    fallbackUrl: fallbackVariants[0]?.url,
+    fallbackVariants: fallbackVariants.length > 0 ? fallbackVariants : undefined,
     bitrate: chosen.bitrate || undefined,
     width: chosen.width || undefined,
     height: chosen.height || undefined,
@@ -180,6 +198,7 @@ export function parseFxTwitterTweet(
     videos.push({
       url: picked.url,
       fallbackUrl: picked.fallbackUrl,
+      fallbackVariants: picked.fallbackVariants,
       width: picked.width ?? (typeof obj.width === "number" ? obj.width : undefined),
       height: picked.height ?? (typeof obj.height === "number" ? obj.height : undefined),
       duration: typeof obj.duration === "number" ? obj.duration : undefined,

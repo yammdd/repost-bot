@@ -535,7 +535,7 @@ describe("Cloudflare Worker entrypoint", () => {
     expect(media.gallery[0]).toMatchObject({ kind: "image", mediaUrl: "attachment://img_1.jpg" });
     expect(media.hdVideoLinks).toHaveLength(0);
     expect(media.videoNotice).toContain("5.2 GB");
-    expect(media.videoNotice).toContain("exceeds Discord's inline playback limit");
+    expect(media.videoNotice).toContain("exceeds Discord's inline limit");
   });
 
   it("falls back to attachable SD MP4 when primary HD video exceeds 48 MiB inline limit", async () => {
@@ -617,6 +617,12 @@ describe("Cloudflare Worker entrypoint", () => {
     expect(spoilered.content).toBe(
       "Translated title here\n-# Translated to English\n||https://www.youtube.com/watch?v=zqUdZoCPZ_k||",
     );
+
+    const withTs = buildNativeYouTubePayload(
+      { ...ytPost, sourceUrl: "https://youtu.be/zqUdZoCPZ_k?t=125" },
+      { requesterId: "99", spoiler: false },
+    );
+    expect(withTs.content).toBe("https://www.youtube.com/watch?v=zqUdZoCPZ_k&t=125");
   });
 
   it("Worker /repost falls back to native YouTube embed on oversized YouTube video", async () => {
@@ -809,7 +815,78 @@ describe("Cloudflare Worker entrypoint", () => {
     expect(media.gallery).toHaveLength(1);
     expect(media.gallery[0]).toMatchObject({ kind: "image", mediaUrl: "attachment://img_1.jpg" });
     expect(media.hdVideoLinks).toHaveLength(0);
-    expect(media.videoNotice).toContain("exceeds Discord's inline playback limit");
+    expect(media.videoNotice).toContain("exceeds Discord's inline limit");
     expect(media.videoNotice).toContain("286 MB");
+  });
+
+  it("steps down long 4K video via fallbackVariants to playable 720p inline proxy and pre-skips oversized DASH audio", async () => {
+    const env: Env = {
+      DISCORD_APP_ID: "111222333",
+      DISCORD_PUBLIC_KEY: "00".repeat(32),
+      PROXY_SIGNING_KEY: "test-signing-key",
+    };
+
+    // Case 1: 4K (120 MB) -> 1080p (70 MB) -> 720p (30 MB <= 48 MiB) proxies 720p inline cleanly.
+    const longXPost: PostData = {
+      platform: "twitter",
+      sourceUrl: "https://x.com/a/status/99",
+      finalUrl: "https://x.com/a/status/99",
+      images: [],
+      videos: [
+        {
+          url: "https://video.twimg.com/vid/3840x2160/4k.mp4",
+          fallbackUrl: "https://video.twimg.com/vid/1920x1080/fhd.mp4",
+          fallbackVariants: [
+            { url: "https://video.twimg.com/vid/1920x1080/fhd.mp4", width: 1920, height: 1080 },
+            { url: "https://video.twimg.com/vid/1280x720/hd.mp4", width: 1280, height: 720 },
+          ],
+          width: 3840,
+          height: 2160,
+          hasAudio: true,
+        },
+      ],
+      stats: {},
+      extractor: "fxtwitter_api",
+    };
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const u = String(input);
+      if (init?.method === "HEAD") {
+        if (u.includes("4k.mp4")) return new Response(null, { status: 200, headers: { "content-length": String(120 * 1024 * 1024) } });
+        if (u.includes("fhd.mp4")) return new Response(null, { status: 200, headers: { "content-length": String(70 * 1024 * 1024) } });
+        if (u.includes("hd.mp4")) return new Response(null, { status: 200, headers: { "content-length": String(30 * 1024 * 1024) } });
+      }
+      return new Response(null, { status: 404 });
+    });
+    const stepped = await preparePostMedia(longXPost, { env, origin: "https://bot.example.workers.dev" });
+    expect(stepped.gallery).toHaveLength(1);
+    expect(stepped.gallery[0]).toMatchObject({ kind: "video", originalUrl: "https://video.twimg.com/vid/1280x720/hd.mp4" });
+    expect(stepped.hdVideoLinks[0].label).toBe("HD Video (720p)");
+
+    // Case 2: All DASH video variants clearly exceed 19 MiB -> never downloads audio stream.
+    vi.restoreAllMocks();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 404 }));
+    const bigDash: PostData = {
+      platform: "facebook",
+      sourceUrl: "https://www.facebook.com/reel/777/",
+      finalUrl: "https://www.facebook.com/reel/777/",
+      images: [],
+      videos: [
+        {
+          url: "https://video.fbcdn.net/huge_1080.mp4",
+          audioUrl: "https://video.fbcdn.net/huge_aud.mp4",
+          dashVariants: [
+            { url: "https://video.fbcdn.net/huge_1080.mp4", width: 1920, height: 1080, bitrate: 3_000_000 },
+          ],
+          duration: 600,
+          hasAudio: true,
+        },
+      ],
+      stats: {},
+      extractor: "facebook_reel_sjs",
+    };
+    const skipped = await preparePostMedia(bigDash, { env, origin: "https://bot.example.workers.dev" });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(skipped.files).toHaveLength(0);
+    expect(skipped.videoNotice).toContain("exceeds Discord's inline limit");
   });
 });

@@ -8,6 +8,8 @@ import {
   extractJsonScripts,
   extractMetaTags,
   getIn,
+  parsePositiveInt,
+  parseXmlAttr,
   safeFetch,
 } from "../http.js";
 import {
@@ -405,18 +407,6 @@ interface RawDashRep {
   width?: number;
   height?: number;
   bitrate?: number;
-}
-
-function parseXmlAttr(tag: string, name: string): string | undefined {
-  const re = new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"`, "i");
-  const m = re.exec(tag);
-  return m?.[1] ? decodeHtmlEntities(m[1]) : undefined;
-}
-
-function parsePositiveInt(raw?: string): number | undefined {
-  if (!raw || !/^\d+$/.test(raw)) return undefined;
-  const n = Number.parseInt(raw, 10);
-  return Number.isFinite(n) && n > 0 ? n : undefined;
 }
 
 function extractDashRepsFromMpd(xml: string, out: RawDashRep[]): void {
@@ -1284,24 +1274,33 @@ export function parseFacebookHtml(
   if (candidates.length > 0) {
     candidates.sort((a, b) => b.score - a.score);
     const post = parseStoryNode(candidates[0].story, sourceUrl, finalUrl);
-    const htmlThumb = extractThumbnailFromRawHtml(rawHtml);
+    let cachedThumb: string | undefined | null = null;
+    const getHtmlThumb = (): string | undefined => {
+      if (cachedThumb === null) cachedThumb = extractThumbnailFromRawHtml(rawHtml);
+      return cachedThumb;
+    };
     if (post.videos.length === 0 && (mergedRawVideos.hd || mergedRawVideos.sd)) {
       post.videos.push({
         url: (mergedRawVideos.hd ?? mergedRawVideos.sd) as string,
         fallbackUrl: mergedRawVideos.hd && mergedRawVideos.sd ? mergedRawVideos.sd : undefined,
-        thumbnailUrl: htmlThumb,
+        thumbnailUrl: getHtmlThumb(),
         mimeType: "video/mp4",
         hasAudio: true,
       });
     } else {
       upgradeSdVideosWithPageHd(post.videos, pageVideos, pageHdSet);
       for (const v of post.videos) {
-        if (!v.thumbnailUrl && htmlThumb) v.thumbnailUrl = htmlThumb;
+        if (!v.thumbnailUrl) v.thumbnailUrl = getHtmlThumb();
       }
     }
     const targetVideoId = extractTargetVideoId(finalUrl, post.postId);
     const dash = extractDashStreams(payloads, rawHtml, targetVideoId, candidates[0].story);
-    applyDashUpgrade(post.videos, dash, extractDurationSeconds(payloads, candidates[0].story), htmlThumb);
+    applyDashUpgrade(
+      post.videos,
+      dash,
+      extractDurationSeconds(payloads, candidates[0].story),
+      post.videos[0]?.thumbnailUrl ?? getHtmlThumb(),
+    );
     return post;
   }
 
@@ -1315,8 +1314,8 @@ export function parseFacebookHtml(
     upgradeSdVideosWithPageHd(reel.videos, pageVideos, pageHdSet);
     const targetVideoId = extractTargetVideoId(finalUrl, reel.postId);
     const dash = extractDashStreams(payloads, rawHtml, targetVideoId, reelCandidates[0].node);
-    const htmlThumb = extractThumbnailFromRawHtml(rawHtml);
-    applyDashUpgrade(reel.videos, dash, extractDurationSeconds(payloads, reelCandidates[0].node), htmlThumb);
+    const thumb = reel.videos[0]?.thumbnailUrl ?? extractThumbnailFromRawHtml(rawHtml);
+    applyDashUpgrade(reel.videos, dash, extractDurationSeconds(payloads, reelCandidates[0].node), thumb);
     if (reel.text || reel.videos.length > 0) {
       return reel;
     }

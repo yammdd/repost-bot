@@ -52,7 +52,7 @@ import { CrawlError, type Env, type MatchedLink, type PostData } from "./types.j
 const ERROR_MESSAGES: Record<string, string> = {
   invalid_url: "Provide a valid public http:// or https:// post URL.",
   unsupported: "Unsupported URL. Run /supported to see all 11 supported platforms.",
-  login_required: "This post requires login or the source blocked this edge IP.",
+  login_required: "This post is private, requires login, or is temporarily unavailable.",
   not_found: "Could not find that post. Check that the link is public and still exists.",
   rate_limited: "The source platform rate-limited this request. Try again shortly.",
   ssrf_blocked: "That URL is not allowed.",
@@ -243,10 +243,7 @@ async function processRepost(
           }),
           remainingWorkMs,
           () => ({
-            post: appendNotice(
-              rawPost,
-              "Translation skipped: Endpoint timed out. Try a faster model via `/model` or retry shortly.",
-            ),
+            post: appendNotice(rawPost, "Translation timed out."),
             translated: false,
             badge: undefined,
             notice: undefined,

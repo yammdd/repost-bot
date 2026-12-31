@@ -374,7 +374,6 @@ export async function translatePostContent(params: {
     return {
       post,
       translated: false,
-      notice: "No caption text to translate.",
     };
   }
 

@@ -531,6 +531,23 @@ export function getIn(obj: unknown, ...keys: string[]): unknown {
   return cur;
 }
 
+export function parseXmlAttr(tag: string, name: string): string | undefined {
+  const re = new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"`, "i");
+  const m = re.exec(tag);
+  return m?.[1] ? decodeHtmlEntities(m[1]) : undefined;
+}
+
+export function parsePositiveInt(raw: unknown): number | undefined {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+    return Math.trunc(raw);
+  }
+  if (typeof raw === "string" && /^\d+$/.test(raw)) {
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? Math.trunc(n) : undefined;
+  }
+  return undefined;
+}
+
 export function parseIsoToUnix(iso: string | undefined | null): number | undefined {
   if (!iso || typeof iso !== "string") return undefined;
   const ms = Date.parse(iso);

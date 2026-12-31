@@ -98,10 +98,7 @@ export function parsePixivAjaxPayload(
     videos: [],
     totalMediaCount: pageCount || images.length || undefined,
     isNsfw: xRestrict > 0,
-    notice:
-      illustType === 2
-        ? "Animated Ugoira artwork: showing original cover frame (conversion requires ffmpeg)."
-        : undefined,
+    notice: illustType === 2 ? "Animated Ugoira preview." : undefined,
     stats: {
       reactions: typeof info.likeCount === "number" ? info.likeCount : undefined,
       comments: typeof info.commentCount === "number" ? info.commentCount : undefined,
@@ -143,7 +140,7 @@ export function parsePhixivPayload(
     images,
     videos: [],
     totalMediaCount: images.length || undefined,
-    isNsfw: info.x_restrict === 1 || info.x_restrict === 2 || Boolean(info.ai_generated && false),
+    isNsfw: info.x_restrict === 1 || info.x_restrict === 2,
     stats: {
       reactions: typeof info.like_count === "number" ? info.like_count : undefined,
       comments: typeof info.comment_count === "number" ? info.comment_count : undefined,

@@ -229,5 +229,22 @@ describe("HMAC-signed media stream proxy", () => {
     const retryInit = fetchMock.mock.calls[1][1] as RequestInit;
     expect(retryInit.method).toBe("GET");
     expect((retryInit.headers as Headers).get("range")).toBe("bytes=0-0");
+
+    // Also handles HEAD 503 (e.g. TikWM CDN) via Range: bytes=0-0 fallback.
+    vi.restoreAllMocks();
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(
+        new Response(new Uint8Array([0]), {
+          status: 206,
+          headers: {
+            "content-type": "video/mp4",
+            "content-range": "bytes 0-0/654321",
+          },
+        }),
+      );
+    const resp503 = await handleMediaProxy(new Request(signed, { method: "HEAD" }), TEST_ENV);
+    expect(resp503.status).toBe(200);
+    expect(resp503.headers.get("content-length")).toBe("654321");
   });
 });

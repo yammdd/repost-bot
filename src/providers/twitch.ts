@@ -3,6 +3,7 @@
 import { cleanUrl, extractMetaTags, parseIsoToUnix, safeFetch } from "../http.js";
 import {
   CrawlError,
+  type DashVideoVariant,
   type MediaVideo,
   type PlatformProvider,
   type PostData,
@@ -48,7 +49,7 @@ export function pickTwitchVideoSource(
   qualities: TwitchQuality[] | undefined,
   token: string,
   sig: string,
-): { url: string; fallbackUrl?: string; height?: number } | null {
+): { url: string; fallbackUrl?: string; fallbackVariants?: DashVideoVariant[]; height?: number } | null {
   const valid = (qualities ?? []).filter(
     (q): q is TwitchQuality & { sourceURL: string } =>
       typeof q?.sourceURL === "string" && q.sourceURL.startsWith("http"),
@@ -68,10 +69,13 @@ export function pickTwitchVideoSource(
     return `${sourceURL}${sep}sig=${encodeURIComponent(sig)}&token=${encodeURIComponent(token)}`;
   };
   const chosen = ranked[0];
-  const second = ranked.find((q) => q.sourceURL !== chosen.sourceURL);
+  const alts: DashVideoVariant[] = ranked
+    .filter((q) => q.sourceURL !== chosen.sourceURL)
+    .map((q) => ({ url: sign(q.sourceURL), height: q.height || undefined }));
   return {
     url: sign(chosen.sourceURL),
-    fallbackUrl: second ? sign(second.sourceURL) : undefined,
+    fallbackUrl: alts[0]?.url,
+    fallbackVariants: alts.length > 0 ? alts : undefined,
     height: chosen.height || undefined,
   };
 }
@@ -99,6 +103,7 @@ export function parseTwitchGqlResponse(
     videos.push({
       url: picked.url,
       fallbackUrl: picked.fallbackUrl,
+      fallbackVariants: picked.fallbackVariants,
       height: picked.height,
       duration: typeof clip.durationSeconds === "number" ? clip.durationSeconds : undefined,
       thumbnailUrl: typeof clip.thumbnailURL === "string" ? clip.thumbnailURL : undefined,
